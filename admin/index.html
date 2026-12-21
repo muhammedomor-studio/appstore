@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Panel — Omor App Store</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" type="image/svg+xml" href="/appstore/assets/brand-mark.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/appstore/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/appstore/">
+        <img src="/appstore/assets/brand-mark.svg" alt="" width="28" height="28" />
+        <span>App Store Admin</span>
+      </a>
+      <nav class="topbar-nav" aria-label="Admin Navigation">
+        <a href="/appstore/">View Store</a>
+        <a href="https://github.com/muhammedomor-studio/appstore/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/muhammedomor-studio/appstore/actions" target="_blank" rel="noopener">Actions</a>
+      </nav>
+      <a class="topbar-action" href="/appstore/">Public Store</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="container admin-shell" id="admin-root">
+      <div class="empty-state">Loading admin studio...</div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Omor App Store Admin · GitHub API &amp; Releases</span>
+      <div class="footer-links">
+        <a href="/appstore/">Store Home</a>
+        <a href="https://omor.is-a.dev/" target="_blank" rel="noopener">Portfolio</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/appstore/admin.js"></script>
+</body>
+</html>

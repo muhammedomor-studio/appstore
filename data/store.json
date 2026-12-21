@@ -1,0 +1,25 @@
+{
+  "name": "Omor App Store",
+  "shortName": "Omor Apps",
+  "tagline": "Official Android APK releases by Muhammed Omor and selected independent creators.",
+  "description": "Browse and download verified Android APK apps directly with no login required. Share any app link with rich WhatsApp and Facebook previews.",
+  "siteUrl": "https://omor.is-a.dev/appstore",
+  "portfolioUrl": "https://omor.is-a.dev",
+  "repo": "muhammedomor-studio/appstore",
+  "branch": "main",
+  "ownerName": "Muhammed Omor",
+  "email": "muhammedomor.dev@gmail.com",
+  "whatsapp": "8801949437370",
+  "whatsappSubmissionText": "Assalamu Alaikum! I would like to list my Android app on Omor App Store (https://omor.is-a.dev/appstore).",
+  "defaultOgImage": "assets/default-og.png",
+  "categories": [
+    "All",
+    "Productivity",
+    "Media",
+    "Tools",
+    "Utilities",
+    "Education",
+    "Islamic",
+    "Games"
+  ]
+}
