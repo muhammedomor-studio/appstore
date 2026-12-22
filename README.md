@@ -1,19 +1,13 @@
-# Omor App Store
+# App Store — MiniAppStoreBD
 
 Standalone Play Store–style Android APK catalog served at **https://omor.is-a.dev/appstore/**.
 
 ## Routes
-- Store home: `https://omor.is-a.dev/appstore/`
-- Shareable app page (with WhatsApp/Facebook OG preview): `https://omor.is-a.dev/appstore/apk/<packageName>`
-- Admin panel: `https://omor.is-a.dev/appstore/admin/`
-
-## Key Features
-- Zero account required to browse or download APKs from GitHub Releases.
-- Strictly one app per Android `packageName` (enforced in both Admin and `scripts/build-static.mjs`).
-- Browser-side low-KB JPEG compression for app icons, 1200×630 OG preview banners, and screenshots.
-- Direct APK upload to GitHub Releases with client-side SHA-256 calculation.
-- 15-second delayed delete safety in Admin.
-- Static per-package HTML generation for reliable WhatsApp & Facebook link previews.
+- Public store: `https://omor.is-a.dev/appstore/` (English default, Bengali toggleable, zero login needed to browse/download)
+- App share page (WhatsApp/Facebook OG preview): `https://omor.is-a.dev/appstore/apk/<packageName>`
+- Publish Your App (Terms, Privacy Policy, GH Builder recommendation): `https://omor.is-a.dev/appstore/publish/`
+- Developer Console (Google Login, Developer ID, submit apps for approval): `https://omor.is-a.dev/appstore/developer/`
+- Private Admin Panel (not linked in public UI): `https://omor.is-a.dev/appstore/admin/`
 
 ## Local Verification
 ```bash

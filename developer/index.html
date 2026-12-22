@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Developer Console — App Store</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" type="image/png" href="/appstore/assets/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/appstore/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/appstore/">
+        <img src="/appstore/assets/logo.png" alt="MiniAppStoreBD logo" width="32" height="32" />
+        <span>App Store</span>
+      </a>
+      <div class="topbar-right">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
+        </div>
+        <div id="dev-auth-slot"></div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container console-shell" id="dev-root">
+      <div class="empty-state">Loading Developer Console...</div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span id="footer-copy">© 2026 MiniAppStoreBD · App Store</span>
+      <div class="footer-links">
+        <a class="footer-publish-link" href="/appstore/publish/" id="footer-publish-link">Terms &amp; Privacy</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/appstore/developer.js"></script>
+</body>
+</html>
