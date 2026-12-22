@@ -3,43 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel — App Store (MiniAppStoreBD)</title>
+  <title>Console — App Store</title>
   <meta name="robots" content="noindex, nofollow" />
+  <meta http-equiv="refresh" content="0; url=/appstore/console/" />
   <link rel="icon" type="image/png" href="/appstore/assets/favicon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/appstore/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="/appstore/">
-        <img src="/appstore/assets/logo.png" alt="MiniAppStoreBD logo" width="32" height="32" />
-        <span>App Store Admin</span>
-      </a>
-      <div class="topbar-right">
-        <a class="btn btn-outline btn-sm" href="/appstore/">Public Store</a>
-      </div>
-    </div>
-  </header>
-
-  <main>
-    <div class="container console-shell" id="admin-root">
-      <div class="empty-state">Loading Admin Studio...</div>
-    </div>
+  <main class="container" style="padding:48px 16px;text-align:center;">
+    <p>Opening Console...</p>
+    <a class="btn btn-primary btn-sm" href="/appstore/console/">Continue</a>
   </main>
-
-  <footer class="footer">
-    <div class="container footer-inner">
-      <span>MiniAppStoreBD · Private Admin Panel</span>
-      <div class="footer-links">
-        <a href="https://github.com/muhammedomor-studio/appstore/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/muhammedomor-studio/appstore/actions" target="_blank" rel="noopener">Actions</a>
-      </div>
-    </div>
-  </footer>
-
-  <script type="module" src="/appstore/admin.js"></script>
+  <script>location.replace('/appstore/console/');</script>
 </body>
 </html>

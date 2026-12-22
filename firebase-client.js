@@ -1,27 +1,40 @@
-// Shared Firebase client (zero-build CDN ESM) for MiniAppStoreBD App Store
-import { initializeApp, getApps, getApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
+// Standalone Firebase v11 CDN client for App Store (MiniAppStoreBD).
+// Supports Google Sign-In, live store_config/store_assets, live apps catalog,
+// developer profiles + private contact isolation, submissions + 5-60m auto-approve,
+// low-KB JPEG media subcollections, 100%-completed download tracking (no Cloudflare Worker),
+// reviews + developer reply + atomic helpful vote batch, and abuse reports.
+
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
 import {
   getAuth,
   GoogleAuthProvider,
-  onAuthStateChanged,
   signInWithPopup,
   signOut,
+  onAuthStateChanged,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   getFirestore,
+  collection,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
   setDoc,
+  addDoc,
   updateDoc,
   deleteDoc,
-  collection,
   query,
   where,
-  limit,
+  writeBatch,
+  getCountFromServer,
   serverTimestamp,
+  increment,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
+
+export const ADMIN_EMAIL = 'muhammedomor.dev@gmail.com';
+export const PKG_REGEX = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+export const DEV_ID_REGEX = /^[a-z0-9][a-z0-9_-]{2,39}$/;
+export const SOCIAL_KEYS = ['github', 'youtube', 'facebook', 'x', 'telegram', 'instagram', 'linkedin'];
 
 export const OperationType = Object.freeze({
   CREATE: 'create',
@@ -32,345 +45,654 @@ export const OperationType = Object.freeze({
   WRITE: 'write',
 });
 
-let initPromise = null;
-let authRef = null;
-let dbRef = null;
-let providerRef = null;
-let configRef = null;
+let cachedCtx = null;
 
-function detectBasePath() {
-  const path = window.location.pathname;
-  if (path === '/appstore' || path.startsWith('/appstore/')) return '/appstore';
-  return '';
-}
-
-export function handleFirestoreError(error, operationType, path) {
-  const user = authRef?.currentUser;
-  const errInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: user?.uid || null,
-      email: user?.email || null,
-      emailVerified: user?.emailVerified ?? null,
-      isAnonymous: user?.isAnonymous ?? null,
-      tenantId: user?.tenantId || null,
-      providerInfo: (user?.providerData || []).map((p) => ({
-        providerId: p.providerId || null,
-        email: p.email || null,
-      })),
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-async function testConnection(db) {
+export function getDeviceId() {
+  const key = 'miniappstorebd_device_id';
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    let id = localStorage.getItem(key);
+    if (!id || !/^[a-zA-Z0-9_-]{12,64}$/.test(id)) {
+      id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
+      localStorage.setItem(key, id);
     }
+    return id;
+  } catch {
+    return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   }
 }
 
-export async function initFirebase() {
-  if (initPromise) return initPromise;
-  initPromise = (async () => {
-    const base = detectBasePath();
-    const res = await fetch(`${base}/data/firebase-config.json`);
-    if (!res.ok) throw new Error('Could not load firebase-config.json');
-    configRef = await res.json();
-    const app = getApps().length ? getApp() : initializeApp(configRef);
-    dbRef = getFirestore(app, configRef.firestoreDatabaseId);
-    authRef = getAuth(app);
-    providerRef = new GoogleAuthProvider();
-    providerRef.setCustomParameters({ prompt: 'select_account' });
-    testConnection(dbRef);
-    return { app, db: dbRef, auth: authRef, googleProvider: providerRef, config: configRef };
-  })();
-  return initPromise;
+export function isAdminUser(user) {
+  if (!user || !user.emailVerified) return false;
+  return String(user.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
 }
 
-export function watchAuth(cb) {
-  return initFirebase().then(({ auth }) => onAuthStateChanged(auth, cb));
+export function formatAuthError(err, lang = 'en') {
+  const code = err?.code || '';
+  const host = typeof location !== 'undefined' ? location.hostname : 'omor.is-a.dev';
+  const bn = lang === 'bn';
+  if (code === 'auth/unauthorized-domain') {
+    return bn
+      ? `এই ডোমেইন (${host}) Firebase Authorized Domains-এ যুক্ত করা নেই। Firebase Console → Authentication → Settings → Authorized domains-এ "${host}" যোগ করুন।`
+      : `Domain "${host}" is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return bn
+      ? 'ব্রাউজার লগইন পপআপ ব্লক করেছে। পপআপ অনুমতি দিয়ে আবার চেষ্টা করুন।'
+      : 'Sign-in popup was blocked by the browser. Please allow popups and try again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return bn ? 'লগইন বাতিল করা হয়েছে।' : 'Sign-in cancelled.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return bn ? 'ইন্টারনেট সংযোগ সমস্যা। আবার চেষ্টা করুন।' : 'Network error during sign-in. Please check your connection.';
+  }
+  return err?.message || (bn ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google Sign-In failed.');
+}
+
+export function handleFirestoreError(error, operationType, path, auth) {
+  const errInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: auth?.currentUser?.uid || null,
+      email: auth?.currentUser?.email || null,
+      emailVerified: Boolean(auth?.currentUser?.emailVerified),
+    },
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  throw error;
+}
+
+export async function getFirebase() {
+  if (cachedCtx) return cachedCtx;
+  const res = await fetch('/appstore/data/firebase-config.json', { cache: 'no-store' });
+  if (!res.ok) throw new Error('Missing Firebase configuration file.');
+  const cfg = await res.json();
+  const app = initializeApp(cfg);
+  const auth = getAuth(app);
+  const db = getFirestore(app, cfg.firestoreDatabaseId);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  cachedCtx = { app, auth, db, provider, cfg };
+  return cachedCtx;
+}
+
+export async function testConnection() {
+  try {
+    const { db } = await getFirebase();
+    await getDocFromServer(doc(db, 'store_config', 'main'));
+  } catch (err) {
+    if (String(err?.message || '').includes('offline')) {
+      console.warn('Firestore appears offline.');
+    }
+  }
 }
 
 export async function signInWithGoogle() {
-  const { auth, googleProvider } = await initFirebase();
-  return signInWithPopup(auth, googleProvider);
+  const { auth, provider } = await getFirebase();
+  const cred = await signInWithPopup(auth, provider);
+  return cred.user;
 }
 
-export async function logOut() {
-  const { auth } = await initFirebase();
-  return signOut(auth);
+export async function signOutUser() {
+  const { auth } = await getFirebase();
+  await signOut(auth);
 }
 
-export function isVerifiedAdminEmail(user) {
-  return Boolean(user && user.emailVerified && user.email === 'muhammedomor.dev@gmail.com');
+export async function watchAuth(cb) {
+  const { auth } = await getFirebase();
+  return onAuthStateChanged(auth, cb);
 }
 
-// ---- Reviews (public read; Google login required to write) ----
-export async function fetchReviewsForApp(packageName) {
-  const { db } = await initFirebase();
-  const path = 'reviews';
+// ---- Low-KB Client Image Compressor (JPEG Data URL, strictly bounded for Firestore) ----
+export async function compressImageToDataUrl(file, { maxW = 720, maxH = 1280, maxBytes = 90000, quality = 0.78, fillBg = '#000000' } = {}) {
+  if (!file || !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file.');
+  }
+  const url = URL.createObjectURL(file);
   try {
-    const q = query(
-      collection(db, path),
-      where('packageName', '==', String(packageName).toLowerCase()),
-      limit(100)
-    );
-    const snap = await getDocs(q);
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image.'));
+      el.src = url;
+    });
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxW / w, maxH / h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    let q = quality;
+    let dataUrl = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = fillBg;
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      dataUrl = canvas.toDataURL('image/jpeg', q);
+      const byteSize = Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+      if (byteSize <= maxBytes) {
+        return { dataUrl, mimeType: 'image/jpeg', byteSize, width: w, height: h };
+      }
+      if (q > 0.42) {
+        q = Math.max(0.38, q - 0.1);
+      } else {
+        w = Math.max(120, Math.round(w * 0.8));
+        h = Math.max(120, Math.round(h * 0.8));
+      }
+    }
+    const byteSize = Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+    if (byteSize > 118000) throw new Error('Image is too large even after compression. Try a simpler image.');
+    return { dataUrl, mimeType: 'image/jpeg', byteSize, width: w, height: h };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function compressCover1200x630(file, maxBytes = 95000) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image.'));
+      el.src = url;
+    });
+    const tw = 1200;
+    const th = 630;
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    const ratio = Math.max(tw / img.naturalWidth, th / img.naturalHeight);
+    const sw = img.naturalWidth * ratio;
+    const sh = img.naturalHeight * ratio;
+    const sx = (tw - sw) / 2;
+    const sy = (th - sh) / 2;
+    let q = 0.78;
+    let dataUrl = '';
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, tw, th);
+      ctx.drawImage(img, sx, sy, sw, sh);
+      dataUrl = canvas.toDataURL('image/jpeg', q);
+      const byteSize = Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+      if (byteSize <= maxBytes) return { dataUrl, mimeType: 'image/jpeg', byteSize, width: tw, height: th };
+      q -= 0.1;
+      if (q < 0.25) break;
+    }
+    const byteSize = Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+    return { dataUrl, mimeType: 'image/jpeg', byteSize, width: tw, height: th };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// ---- Safety keyword check ----
+export function detectBlockedKeyword(fields, blockedKeywords = []) {
+  const haystack = fields
+    .map((f) => String(f || '').toLowerCase())
+    .join(' ');
+  for (const raw of blockedKeywords || []) {
+    const kw = String(raw || '').trim().toLowerCase();
+    if (kw.length >= 2 && haystack.includes(kw)) {
+      return kw;
+    }
+  }
+  return null;
+}
+
+// ---- Store Config & Brand Assets ----
+export async function getStoreConfig() {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'store_config', 'main'));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStoreConfig(payload) {
+  const { db, auth } = await getFirebase();
+  const clean = {
+    name: String(payload.name || 'App Store').trim().slice(0, 60),
+    accountName: String(payload.accountName || 'MiniAppStoreBD').trim().slice(0, 60),
+    taglineEn: String(payload.taglineEn || '').trim().slice(0, 240),
+    taglineBn: String(payload.taglineBn || '').trim().slice(0, 240),
+    descEn: String(payload.descEn || '').trim().slice(0, 300),
+    descBn: String(payload.descBn || '').trim().slice(0, 300),
+    logoUrl: String(payload.logoUrl || '').trim().slice(0, 600),
+    ogImageUrl: String(payload.ogImageUrl || '').trim().slice(0, 600),
+    ghBuilderUrl: cleanOptionalUrl(payload.ghBuilderUrl, 300),
+    whatsapp: String(payload.whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
+    categories: cleanStringList(payload.categories, 24, 40),
+    featuredPkg: String(payload.featuredPkg || '').trim().toLowerCase().slice(0, 120),
+    editorsPicks: cleanStringList(payload.editorsPicks, 20, 120).map((s) => s.toLowerCase()),
+    autoApproveEnabled: Boolean(payload.autoApproveEnabled),
+    minDelayMin: clampInt(payload.minDelayMin, 1, 60, 5),
+    maxDelayMin: clampInt(payload.maxDelayMin, 5, 240, 60),
+    blockedKeywords: cleanStringList(payload.blockedKeywords, 100, 60),
+    maintenanceMode: Boolean(payload.maintenanceMode),
+    termsEn: String(payload.termsEn || '').trim().slice(0, 4000),
+    termsBn: String(payload.termsBn || '').trim().slice(0, 4000),
+    privacyEn: String(payload.privacyEn || '').trim().slice(0, 4000),
+    privacyBn: String(payload.privacyBn || '').trim().slice(0, 4000),
+    updatedAt: serverTimestamp(),
+  };
+  if (clean.maxDelayMin < clean.minDelayMin) clean.maxDelayMin = Math.max(5, clean.minDelayMin);
+  try {
+    await setDoc(doc(db, 'store_config', 'main'), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'store_config/main', auth);
+  }
+}
+
+export async function getStoreAsset(assetId) {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'store_assets', assetId));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStoreAsset(assetId, { dataUrl, mimeType, byteSize }) {
+  const { db, auth } = await getFirebase();
+  try {
+    await setDoc(doc(db, 'store_assets', assetId), {
+      assetId,
+      dataUrl,
+      mimeType,
+      byteSize: Math.round(byteSize),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `store_assets/${assetId}`, auth);
+  }
+}
+
+// ---- Published Apps Catalog (Live Firestore + Media) ----
+export async function listPublishedApps() {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'apps'), where('status', '==', 'published')));
+    return snap.docs.map((d) => ({ ...d.data(), packageName: d.id }));
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllAppsAdmin() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'apps'));
+    return snap.docs.map((d) => ({ ...d.data(), packageName: d.id }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'apps', auth);
+  }
+}
+
+export async function getAppDoc(pkg) {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return null;
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'apps', cleanPkg));
+    return snap.exists() ? { ...snap.data(), packageName: snap.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listAppMedia(pkg) {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return [];
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'apps', cleanPkg, 'media'), where('packageName', '==', cleanPkg)));
     return snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch {
+    return [];
   }
 }
 
-export async function saveReview({ packageName, rating, comment }) {
-  const { db, auth } = await initFirebase();
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) throw new Error('Google sign-in is required to post a review.');
-  const pkg = String(packageName).trim().toLowerCase();
-  const reviewId = `${pkg}__${user.uid}`;
-  const ref = doc(db, 'reviews', reviewId);
+export async function adminSaveApp(appData) {
+  const { db, auth } = await getFirebase();
+  const pkg = String(appData.packageName || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(pkg)) throw new Error('Invalid Android package name (e.g. com.author.app).');
+  const ref = doc(db, 'apps', pkg);
+  const existing = await getDoc(ref);
+  const payload = {
+    packageName: pkg,
+    ownerId: String(appData.ownerId || auth.currentUser?.uid || '').slice(0, 128),
+    developerId: String(appData.developerId || 'miniappstorebd').trim().toLowerCase().slice(0, 40),
+    developerName: String(appData.developerName || 'MiniAppStoreBD').trim().slice(0, 60),
+    title: String(appData.title || '').trim().slice(0, 80),
+    shortDesc: String(appData.shortDesc || '').trim().slice(0, 160),
+    fullDesc: String(appData.fullDesc || '').trim().slice(0, 4000),
+    category: String(appData.category || 'Utilities').trim().slice(0, 40),
+    tags: cleanStringList(appData.tags, 12, 30),
+    version: String(appData.version || '1.0.0').trim().slice(0, 32),
+    minAndroid: String(appData.minAndroid || 'Android 7.0+').trim().slice(0, 40),
+    size: String(appData.size || '').trim().slice(0, 32),
+    sha256: String(appData.sha256 || '').trim().slice(0, 128),
+    downloadUrl: cleanOptionalUrl(appData.downloadUrl, 600),
+    changelog: String(appData.changelog || '').trim().slice(0, 1500),
+    iconUrl: String(appData.iconUrl || '').trim().slice(0, 600),
+    ogImageUrl: String(appData.ogImageUrl || '').trim().slice(0, 600),
+    screenshotUrls: cleanStringList(appData.screenshotUrls, 10, 600),
+    offline: Boolean(appData.offline),
+    noAds: Boolean(appData.noAds),
+    featured: Boolean(appData.featured),
+    editorsPick: Boolean(appData.editorsPick),
+    status: ['published', 'hidden', 'banned'].includes(appData.status) ? appData.status : 'published',
+    downloadCount: Number.isInteger(appData.downloadCount) ? appData.downloadCount : (existing.exists() ? (existing.data().downloadCount || 0) : 0),
+    ratingAvg: typeof appData.ratingAvg === 'number' ? appData.ratingAvg : (existing.exists() ? (existing.data().ratingAvg || 0) : 0),
+    ratingCount: Number.isInteger(appData.ratingCount) ? appData.ratingCount : (existing.exists() ? (existing.data().ratingCount || 0) : 0),
+    createdAt: existing.exists() && existing.data().createdAt ? existing.data().createdAt : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
   try {
-    const existing = await getDoc(ref);
-    const cleanComment = String(comment || '').trim().slice(0, 1000);
-    const cleanRating = Math.min(5, Math.max(1, Math.round(Number(rating))));
-    const userName = (user.displayName || 'User').slice(0, 80);
-    const userPhoto = (user.photoURL && /^https?:\/\//.test(user.photoURL)) ? user.photoURL.slice(0, 500) : '';
-    if (existing.exists()) {
-      await updateDoc(ref, {
-        userName,
-        userPhoto,
-        rating: cleanRating,
-        comment: cleanComment,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
+    await setDoc(ref, payload);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `apps/${pkg}`, auth);
+  }
+}
+
+export async function adminSaveAppMediaItem(pkg, mediaId, { kind, order, dataUrl, mimeType, byteSize }) {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(pkg).trim().toLowerCase();
+  try {
+    await setDoc(doc(db, 'apps', cleanPkg, 'media', mediaId), {
+      packageName: cleanPkg,
+      kind,
+      order: Math.max(0, Math.min(12, Math.round(order || 0))),
+      dataUrl,
+      mimeType: 'image/jpeg',
+      byteSize: Math.round(byteSize),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `apps/${cleanPkg}/media/${mediaId}`, auth);
+  }
+}
+
+export async function adminDeleteAppMedia(pkg, mediaId) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'apps', pkg.toLowerCase(), 'media', mediaId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `apps/${pkg}/media/${mediaId}`, auth);
+  }
+}
+
+export async function adminDeleteApp(pkg) {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(pkg).trim().toLowerCase();
+  try {
+    const media = await listAppMedia(cleanPkg);
+    for (const m of media) {
+      await deleteDoc(doc(db, 'apps', cleanPkg, 'media', m.id));
+    }
+    await deleteDoc(doc(db, 'apps', cleanPkg));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `apps/${cleanPkg}`, auth);
+  }
+}
+
+// ---- Banned Packages ----
+export async function isPackageBanned(pkg) {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return null;
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'banned_packages', cleanPkg));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listBannedPackages() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'banned_packages'));
+    return snap.docs.map((d) => ({ ...d.data(), packageName: d.id }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'banned_packages', auth);
+  }
+}
+
+export async function banPackage(pkg, reason = 'Violates store guidelines') {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  try {
+    await setDoc(doc(db, 'banned_packages', cleanPkg), {
+      packageName: cleanPkg,
+      reason: String(reason || '').slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `banned_packages/${cleanPkg}`, auth);
+  }
+}
+
+export async function unbanPackage(pkg) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'banned_packages', String(pkg).toLowerCase()));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `banned_packages/${pkg}`, auth);
+  }
+}
+
+// ---- Developers ----
+export async function getDeveloperProfile(uid) {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'developers', uid));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getDeveloperByHandle(developerId) {
+  const clean = String(developerId || '').trim().toLowerCase();
+  if (!DEV_ID_REGEX.test(clean)) return null;
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'developers'), where('developerId', '==', clean)));
+    return snap.empty ? null : snap.docs[0].data();
+  } catch {
+    return null;
+  }
+}
+
+export async function listAllDevelopers() {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'developers'));
+    return snap.docs.map((d) => d.data());
+  } catch {
+    return [];
+  }
+}
+
+export async function getDeveloperPrivate(uid) {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'developers_private', uid));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, socialLinks, whatsapp }) {
+  const { db, auth } = await getFirebase();
+  const cleanId = String(developerId || '').trim().toLowerCase();
+  if (!DEV_ID_REGEX.test(cleanId)) {
+    throw new Error('Developer ID must be 3–40 chars (lowercase letters, numbers, - or _).');
+  }
+  const cleanSocial = {};
+  for (const key of SOCIAL_KEYS) {
+    const val = cleanOptionalUrl(socialLinks?.[key] || '', 260);
+    if (val) cleanSocial[key] = val;
+  }
+
+  const ref = doc(db, 'developers', user.uid);
+  const existing = await getDoc(ref);
+  try {
+    if (!existing.exists()) {
+      const taken = await getDocs(query(collection(db, 'developers'), where('developerId', '==', cleanId)));
+      if (!taken.empty && taken.docs[0].id !== user.uid) {
+        throw new Error(`Developer ID "${cleanId}" is already taken.`);
+      }
       await setDoc(ref, {
-        packageName: pkg,
-        userId: user.uid,
-        userName,
-        userPhoto,
-        rating: cleanRating,
-        comment: cleanComment,
+        uid: user.uid,
+        developerId: cleanId,
+        displayName: String(displayName || user.displayName || cleanId).trim().slice(0, 60),
+        bio: String(bio || '').trim().slice(0, 400),
+        website: cleanOptionalUrl(website, 250),
+        photoUrl: cleanOptionalUrl(user.photoURL || '', 500),
+        avatarDataUrl: avatarDataUrl || '',
+        socialLinks: cleanSocial,
+        verified: false,
+        banned: false,
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    return reviewId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `reviews/${reviewId}`);
-  }
-}
-
-export async function deleteReview(packageName) {
-  const { db, auth } = await initFirebase();
-  const user = auth.currentUser;
-  if (!user) throw new Error('Sign in required.');
-  const pkg = String(packageName).trim().toLowerCase();
-  const reviewId = `${pkg}__${user.uid}`;
-  try {
-    await deleteDoc(doc(db, 'reviews', reviewId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `reviews/${reviewId}`);
-  }
-}
-
-// ---- Developer Profile (public + private PII split) ----
-export async function fetchDeveloperProfile(uid) {
-  const { db, auth } = await initFirebase();
-  if (!uid) return { publicProfile: null, privateProfile: null };
-  try {
-    const pubSnap = await getDoc(doc(db, 'developers', uid));
-    const publicProfile = pubSnap.exists() ? pubSnap.data() : null;
-    let privateProfile = null;
-    if (auth.currentUser && (auth.currentUser.uid === uid || isVerifiedAdminEmail(auth.currentUser))) {
-      try {
-        const privSnap = await getDoc(doc(db, 'developers_private', uid));
-        privateProfile = privSnap.exists() ? privSnap.data() : null;
-      } catch {}
-    }
-    return { publicProfile, privateProfile };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `developers/${uid}`);
-  }
-}
-
-export async function isDeveloperIdTaken(devId, myUid) {
-  const { db } = await initFirebase();
-  try {
-    const q = query(
-      collection(db, 'developers'),
-      where('developerId', '==', devId),
-      limit(5)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.some((d) => d.id !== myUid);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'developers');
-  }
-}
-
-export async function saveDeveloperProfile({ developerId, displayName, bio, website, whatsapp }) {
-  const { db, auth } = await initFirebase();
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) throw new Error('Verified Google sign-in required.');
-  const uid = user.uid;
-  const pubRef = doc(db, 'developers', uid);
-  const privRef = doc(db, 'developers_private', uid);
-  const cleanDevId = String(developerId || '').trim().toLowerCase();
-  const cleanWebsite = String(website || '').trim();
-  const photoUrl = (user.photoURL && /^https?:\/\//.test(user.photoURL)) ? user.photoURL.slice(0, 500) : '';
-
-  try {
-    const existingPub = await getDoc(pubRef);
-    if (existingPub.exists()) {
-      await updateDoc(pubRef, {
-        displayName: String(displayName || '').trim().slice(0, 60),
-        bio: String(bio || '').trim().slice(0, 300),
-        website: /^https?:\/\//.test(cleanWebsite) ? cleanWebsite.slice(0, 250) : '',
-        photoUrl,
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(pubRef, {
-        uid,
-        developerId: cleanDevId,
-        displayName: String(displayName || '').trim().slice(0, 60),
-        bio: String(bio || '').trim().slice(0, 300),
-        website: /^https?:\/\//.test(cleanWebsite) ? cleanWebsite.slice(0, 250) : '',
-        photoUrl,
-        createdAt: serverTimestamp(),
+      await updateDoc(ref, {
+        displayName: String(displayName || existing.data().displayName).trim().slice(0, 60),
+        bio: String(bio || '').trim().slice(0, 400),
+        website: cleanOptionalUrl(website, 250),
+        photoUrl: cleanOptionalUrl(user.photoURL || existing.data().photoUrl || '', 500),
+        avatarDataUrl: avatarDataUrl !== undefined ? avatarDataUrl : (existing.data().avatarDataUrl || ''),
+        socialLinks: cleanSocial,
         updatedAt: serverTimestamp(),
       });
     }
 
-    const existingPriv = await getDoc(privRef);
-    if (existingPriv.exists()) {
+    const privRef = doc(db, 'developers_private', user.uid);
+    const privSnap = await getDoc(privRef);
+    if (!privSnap.exists()) {
+      await setDoc(privRef, {
+        uid: user.uid,
+        email: String(user.email || '').slice(0, 160),
+        whatsapp: String(whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
       await updateDoc(privRef, {
         email: String(user.email || '').slice(0, 160),
         whatsapp: String(whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      await setDoc(privRef, {
-        uid,
-        email: String(user.email || '').slice(0, 160),
-        whatsapp: String(whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `developers/${uid}`);
+    handleFirestoreError(err, OperationType.WRITE, `developers/${user.uid}`, auth);
   }
 }
 
-// ---- App Submissions & Media Subcollection ----
-export async function fetchMySubmissions() {
-  const { db, auth } = await initFirebase();
-  const uid = auth.currentUser?.uid;
-  if (!uid) return [];
+export async function adminUpdateDeveloperFlags(uid, { verified, banned }) {
+  const { db, auth } = await getFirebase();
+  const ref = doc(db, 'developers', uid);
+  const patch = { updatedAt: serverTimestamp() };
+  if (typeof verified === 'boolean') patch.verified = verified;
+  if (typeof banned === 'boolean') patch.banned = banned;
   try {
-    const q = query(
-      collection(db, 'submissions'),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+    await updateDoc(ref, patch);
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'submissions');
+    handleFirestoreError(err, OperationType.UPDATE, `developers/${uid}`, auth);
   }
 }
 
-export async function fetchAllSubmissionsForAdmin() {
-  const { db } = await initFirebase();
-  try {
-    const q = query(collection(db, 'submissions'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => {
-        const order = { pending: 0, rejected: 1, approved: 2 };
-        const diff = (order[a.status] ?? 9) - (order[b.status] ?? 9);
-        if (diff !== 0) return diff;
-        return (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0);
-      });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'submissions');
+// ---- Submissions (with hidden 5-60 min publishAfterMs + blocked keyword flagging) ----
+export async function createSubmission({
+  user, profile, submissionType = 'new', packageName, title, shortDesc, fullDesc,
+  category, version, minAndroid, size, sha256, downloadUrl, changelog,
+  iconUrl, ogImageUrl, screenshotUrls, offline, noAds, mediaItems = [], storeConfig = null,
+}) {
+  const { db, auth } = await getFirebase();
+  const pkg = String(packageName || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(pkg)) throw new Error('Invalid Android package name (e.g. com.author.app).');
+
+  const banned = await isPackageBanned(pkg);
+  if (banned) throw new Error('This package name is permanently banned from App Store.');
+
+  // Check uniqueness for "new" submissions against live apps
+  if (submissionType === 'new') {
+    const existingApp = await getAppDoc(pkg);
+    if (existingApp && existingApp.ownerId && existingApp.ownerId !== user.uid) {
+      throw new Error('This package name already belongs to another developer.');
+    }
+    if (existingApp && existingApp.ownerId === user.uid) {
+      submissionType = 'update';
+    }
   }
-}
 
-export async function fetchSubmissionMedia(submissionId, ownerIdFilter = null) {
-  const { db, auth } = await initFirebase();
-  const path = `submissions/${submissionId}/media`;
+  const keywords = storeConfig?.blockedKeywords || [
+    'gambling', 'betting', 'casino', '1xbet', 'melbet', 'mostbet', 'teen patti',
+    'porn', 'xxx', 'hentai', 'nsfw', 'adult video', '18+', 'জুয়া', 'বেটিং', 'ক্যাসিনো', 'পর্ন',
+  ];
+  const matchedKw = detectBlockedKeyword([pkg, title, shortDesc, fullDesc, changelog, category], keywords);
+
+  const minDelay = clampInt(storeConfig?.minDelayMin ?? 5, 1, 60, 5);
+  const maxDelay = clampInt(storeConfig?.maxDelayMin ?? 60, Math.max(5, minDelay), 240, 60);
+  const randomDelayMin = minDelay + Math.random() * (maxDelay - minDelay);
+  const publishAfterMs = Math.round(Date.now() + randomDelayMin * 60 * 1000);
+
+  const submissionId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const colRef = collection(db, 'submissions', submissionId, 'media');
-    const q = ownerIdFilter
-      ? query(colRef, where('ownerId', '==', ownerIdFilter), limit(12))
-      : query(colRef, where('ownerId', '==', auth.currentUser?.uid || ''), limit(12));
-    // Admin can list without owner filter
-    const finalQ = isVerifiedAdminEmail(auth.currentUser) && !ownerIdFilter
-      ? query(colRef, limit(12))
-      : q;
-    const snap = await getDocs(finalQ);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
-}
-
-export async function createSubmission(payload, mediaItems = []) {
-  const { db, auth } = await initFirebase();
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) throw new Error('Verified Google sign-in required.');
-  const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const subRef = doc(db, 'submissions', submissionId);
-
-  try {
-    await setDoc(subRef, {
+    await setDoc(doc(db, 'submissions', submissionId), {
       submissionId,
       ownerId: user.uid,
-      developerId: payload.developerId,
-      developerName: payload.developerName.slice(0, 60),
-      packageName: String(payload.packageName).trim().toLowerCase(),
-      title: String(payload.title).trim().slice(0, 80),
-      shortDesc: String(payload.shortDesc).trim().slice(0, 160),
-      fullDesc: String(payload.fullDesc || '').trim().slice(0, 4000),
-      category: String(payload.category || 'Tools').slice(0, 40),
-      version: String(payload.version || '1.0.0').trim().slice(0, 32),
-      minAndroid: String(payload.minAndroid || 'Android 8.0+').trim().slice(0, 40),
-      size: String(payload.size || '').trim().slice(0, 32),
-      sha256: String(payload.sha256 || '').trim().slice(0, 128),
-      downloadUrl: String(payload.downloadUrl || '').trim().slice(0, 600),
-      changelog: String(payload.changelog || '').trim().slice(0, 1500),
-      iconUrl: String(payload.iconUrl || '').trim().slice(0, 600),
-      ogImageUrl: String(payload.ogImageUrl || '').trim().slice(0, 600),
-      screenshotUrls: (payload.screenshotUrls || []).filter((u) => /^https?:\/\//.test(u)).slice(0, 8),
+      developerId: profile.developerId,
+      developerName: profile.displayName,
+      submissionType,
+      packageName: pkg,
+      title: String(title || '').trim().slice(0, 80),
+      shortDesc: String(shortDesc || '').trim().slice(0, 160),
+      fullDesc: String(fullDesc || '').trim().slice(0, 4000),
+      category: String(category || 'Utilities').trim().slice(0, 40),
+      version: String(version || '1.0.0').trim().slice(0, 32),
+      minAndroid: String(minAndroid || 'Android 7.0+').trim().slice(0, 40),
+      size: String(size || '').trim().slice(0, 32),
+      sha256: String(sha256 || '').trim().slice(0, 128),
+      downloadUrl: cleanOptionalUrl(downloadUrl, 600),
+      changelog: String(changelog || '').trim().slice(0, 1500),
+      iconUrl: cleanOptionalUrl(iconUrl, 600),
+      ogImageUrl: cleanOptionalUrl(ogImageUrl, 600),
+      screenshotUrls: cleanStringList(screenshotUrls, 8, 600),
+      offline: Boolean(offline),
+      noAds: Boolean(noAds),
       hasPendingMedia: mediaItems.length > 0,
       mediaCount: mediaItems.length,
-      status: 'pending',
+      status: matchedKw ? 'flagged' : 'pending',
+      flaggedReason: matchedKw ? `Auto-flagged keyword: "${matchedKw}"` : '',
       adminNote: '',
       termsAccepted: true,
+      publishAfterMs,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
     for (let i = 0; i < mediaItems.length; i++) {
       const m = mediaItems[i];
-      const mediaId = `${m.kind}_${i}_${Date.now().toString(36)}`;
+      const mediaId = `${m.kind}_${i}`;
       await setDoc(doc(db, 'submissions', submissionId, 'media', mediaId), {
         submissionId,
         ownerId: user.uid,
@@ -378,39 +700,374 @@ export async function createSubmission(payload, mediaItems = []) {
         order: i,
         dataUrl: m.dataUrl,
         mimeType: 'image/jpeg',
-        byteSize: m.byteSize,
+        byteSize: Math.round(m.byteSize),
         createdAt: serverTimestamp(),
       });
     }
-    return submissionId;
+    return { submissionId, flagged: Boolean(matchedKw) };
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `submissions/${submissionId}`);
+    handleFirestoreError(err, OperationType.CREATE, `submissions/${submissionId}`, auth);
   }
 }
 
-export async function deletePendingSubmission(submissionId) {
-  const { db, auth } = await initFirebase();
-  const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Sign in required.');
+export async function listMySubmissions(uid) {
+  const { db, auth } = await getFirebase();
   try {
-    const media = await fetchSubmissionMedia(submissionId, isVerifiedAdminEmail(auth.currentUser) ? null : uid);
-    for (const m of media || []) {
-      await deleteDoc(doc(db, 'submissions', submissionId, 'media', m.id));
-    }
-    await deleteDoc(doc(db, 'submissions', submissionId));
+    const snap = await getDocs(query(collection(db, 'submissions'), where('ownerId', '==', uid)));
+    return snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `submissions/${submissionId}`);
+    handleFirestoreError(err, OperationType.LIST, 'submissions', auth);
   }
 }
 
-export async function updateSubmissionStatusByAdmin(submissionId, updates) {
-  const { db } = await initFirebase();
+export async function listAllSubmissions() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'submissions'));
+    return snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'submissions', auth);
+  }
+}
+
+export async function listSubmissionMedia(submissionId) {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'submissions', submissionId, 'media'));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `submissions/${submissionId}/media`, auth);
+  }
+}
+
+export async function updateSubmissionStatus(submissionId, status, adminNote = '') {
+  const { db, auth } = await getFirebase();
   try {
     await updateDoc(doc(db, 'submissions', submissionId), {
-      ...updates,
+      status,
+      adminNote: String(adminNote || '').slice(0, 600),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `submissions/${submissionId}`);
+    handleFirestoreError(err, OperationType.UPDATE, `submissions/${submissionId}`, auth);
   }
+}
+
+export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
+  const { db, auth } = await getFirebase();
+  const pkg = sub.packageName.toLowerCase();
+  try {
+    // 1) Copy compressed media from submission to live apps/{pkg}/media
+    const media = await listSubmissionMedia(sub.submissionId);
+    for (const m of media) {
+      await adminSaveAppMediaItem(pkg, m.id, {
+        kind: m.kind,
+        order: m.order ?? 0,
+        dataUrl: m.dataUrl,
+        mimeType: 'image/jpeg',
+        byteSize: m.byteSize,
+      });
+    }
+    // 2) Write live app doc preserving existing download/rating stats if updating
+    const existing = await getAppDoc(pkg);
+    await adminSaveApp({
+      packageName: pkg,
+      ownerId: sub.ownerId,
+      developerId: sub.developerId,
+      developerName: sub.developerName,
+      title: sub.title,
+      shortDesc: sub.shortDesc,
+      fullDesc: sub.fullDesc || '',
+      category: sub.category || 'Utilities',
+      tags: existing?.tags || [],
+      version: sub.version,
+      minAndroid: sub.minAndroid || 'Android 7.0+',
+      size: sub.size || '',
+      sha256: sub.sha256 || '',
+      downloadUrl: sub.downloadUrl || '',
+      changelog: sub.changelog || '',
+      iconUrl: sub.iconUrl || existing?.iconUrl || '',
+      ogImageUrl: sub.ogImageUrl || existing?.ogImageUrl || '',
+      screenshotUrls: Array.isArray(sub.screenshotUrls) ? sub.screenshotUrls : (existing?.screenshotUrls || []),
+      offline: Boolean(sub.offline),
+      noAds: Boolean(sub.noAds),
+      featured: existing?.featured || false,
+      editorsPick: existing?.editorsPick || false,
+      status: 'published',
+      downloadCount: existing?.downloadCount || 0,
+      ratingAvg: existing?.ratingAvg || 0,
+      ratingCount: existing?.ratingCount || 0,
+    });
+    // 3) Mark submission approved
+    await updateDoc(doc(db, 'submissions', sub.submissionId), {
+      status: 'approved',
+      adminNote: String(adminNote || 'Approved & published live').slice(0, 600),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `submissions/${sub.submissionId}`, auth);
+  }
+}
+
+export async function deleteSubmission(submissionId) {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'submissions', submissionId, 'media'));
+    for (const d of snap.docs) {
+      await deleteDoc(doc(db, 'submissions', submissionId, 'media', d.id));
+    }
+    await deleteDoc(doc(db, 'submissions', submissionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `submissions/${submissionId}`, auth);
+  }
+}
+
+// ---- 100%-Completed Download Counter (Zero Cloudflare Worker — ReadableStream) ----
+export async function getCompletedDownloadCount(pkg) {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return 0;
+  const { db } = await getFirebase();
+  try {
+    const q = query(collection(db, 'download_events'), where('packageName', '==', cleanPkg));
+    const snap = await getCountFromServer(q);
+    return snap.data().count || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function recordCompletedDownload(pkg, version = '1.0.0') {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return false;
+  const { db } = await getFirebase();
+  const deviceId = getDeviceId();
+  const eventId = `${cleanPkg}__${deviceId}`;
+  try {
+    const ref = doc(db, 'download_events', eventId);
+    const existing = await getDoc(ref);
+    if (existing.exists()) return true; // Deduplicated per device
+    await setDoc(ref, {
+      packageName: cleanPkg,
+      deviceId,
+      version: String(version || '1.0.0').slice(0, 32),
+      completed: true,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Downloads via fetch() + ReadableStream; ONLY calls recordCompletedDownload after 100% bytes arrive.
+// If remote server blocks browser CORS, opens native browser download WITHOUT incrementing count.
+export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress }) {
+  try {
+    const res = await fetch(url, { mode: 'cors' });
+    if (!res.ok || !res.body) throw new Error('Stream unavailable');
+    const total = Number(res.headers.get('content-length') || 0);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.byteLength;
+      if (onProgress) onProgress({ received, total, pct: total ? Math.min(100, Math.round((received / total) * 100)) : null });
+    }
+    if (total > 0 && received < total) {
+      throw new Error('Download incomplete');
+    }
+    const blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename || `${packageName}.apk`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    const counted = await recordCompletedDownload(packageName, version);
+    return { mode: 'tracked', counted, bytes: received };
+  } catch {
+    // Graceful fallback when CORS blocks fetch() — never fakes a completed count
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || `${packageName}.apk`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return { mode: 'fallback', counted: false, bytes: 0 };
+  }
+}
+
+// ---- Reviews, Developer Replies & Atomic Helpful Votes ----
+export async function listReviews(pkg) {
+  const { db } = await getFirebase();
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'reviews'), where('packageName', '==', cleanPkg)));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => {
+      const ta = a.updatedAt?.seconds || a.createdAt?.seconds || 0;
+      const tb = b.updatedAt?.seconds || b.createdAt?.seconds || 0;
+      return tb - ta;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllReviewsAdmin() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'reviews'));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'reviews', auth);
+  }
+}
+
+export async function saveReview({ packageName, user, rating, comment }) {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(packageName).trim().toLowerCase();
+  const reviewId = `${cleanPkg}__${user.uid}`;
+  const ref = doc(db, 'reviews', reviewId);
+  const existing = await getDoc(ref);
+  try {
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        userName: String(user.displayName || 'User').slice(0, 80),
+        userPhoto: cleanOptionalUrl(user.photoURL || '', 500),
+        rating: clampInt(rating, 1, 5, 5),
+        comment: String(comment || '').trim().slice(0, 1000),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        packageName: cleanPkg,
+        userId: user.uid,
+        userName: String(user.displayName || 'User').slice(0, 80),
+        userPhoto: cleanOptionalUrl(user.photoURL || '', 500),
+        rating: clampInt(rating, 1, 5, 5),
+        comment: String(comment || '').trim().slice(0, 1000),
+        developerReply: '',
+        helpfulCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `reviews/${reviewId}`, auth);
+  }
+}
+
+export async function replyToReview(reviewId, replyText) {
+  const { db, auth } = await getFirebase();
+  try {
+    await updateDoc(doc(db, 'reviews', reviewId), {
+      developerReply: String(replyText || '').trim().slice(0, 600),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `reviews/${reviewId}`, auth);
+  }
+}
+
+export async function voteReviewHelpful(reviewId, user) {
+  const { db, auth } = await getFirebase();
+  const voteId = `${reviewId}__${user.uid}`;
+  const voteRef = doc(db, 'review_votes', voteId);
+  const reviewRef = doc(db, 'reviews', reviewId);
+  try {
+    const existing = await getDoc(voteRef);
+    if (existing.exists()) return false;
+    const batch = writeBatch(db);
+    batch.set(voteRef, { reviewId, userId: user.uid, createdAt: serverTimestamp() });
+    batch.update(reviewRef, { helpfulCount: increment(1), updatedAt: serverTimestamp() });
+    await batch.commit();
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `review_votes/${voteId}`, auth);
+  }
+}
+
+export async function deleteReview(reviewId) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'reviews', reviewId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `reviews/${reviewId}`, auth);
+  }
+}
+
+// ---- Abuse / Gambling / Malware Reports ----
+export async function submitReport({ packageName, reason, details }) {
+  const { db } = await getFirebase();
+  const cleanPkg = String(packageName || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) throw new Error('Invalid package name.');
+  const reportId = `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  await setDoc(doc(db, 'reports', reportId), {
+    packageName: cleanPkg,
+    reason: String(reason || 'broken').slice(0, 60),
+    details: String(details || '').trim().slice(0, 600),
+    status: 'open',
+    createdAt: serverTimestamp(),
+  });
+  return reportId;
+}
+
+export async function listReportsAdmin() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'reports'));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'reports', auth);
+  }
+}
+
+export async function updateReportStatus(reportId, status) {
+  const { db, auth } = await getFirebase();
+  try {
+    await updateDoc(doc(db, 'reports', reportId), { status: status === 'resolved' ? 'resolved' : 'open' });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `reports/${reportId}`, auth);
+  }
+}
+
+export async function deleteReport(reportId) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'reports', reportId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `reports/${reportId}`, auth);
+  }
+}
+
+// ---- Helpers ----
+function cleanOptionalUrl(val, maxLen) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) return '';
+  return s.slice(0, maxLen);
+}
+
+function cleanStringList(input, maxCount, maxLen) {
+  const arr = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[\n,]+/);
+  return arr
+    .map((x) => String(x || '').trim())
+    .filter(Boolean)
+    .slice(0, maxCount)
+    .map((x) => x.slice(0, maxLen));
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
 }

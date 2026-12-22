@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Console — App Store</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#01875f" />
+  <link rel="icon" type="image/png" href="/appstore/assets/favicon.png" />
+  <script>
+    try {
+      var _t = localStorage.getItem('miniappstorebd_theme');
+      if (_t === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      var _l = localStorage.getItem('miniappstorebd_lang');
+      if (_l === 'bn') document.documentElement.lang = 'bn';
+    } catch (e) {}
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/appstore/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/appstore/">
+        <img class="brand-logo" src="/appstore/assets/logo.png" alt="App Store logo" width="34" height="34" />
+        <span id="console-brand-title">Developer Console</span>
+      </a>
+      <div class="topbar-right">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle dark mode">🌙</button>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
+        </div>
+        <div id="auth-slot"></div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container console-shell" id="console-root">
+      <div class="empty-state">Loading console...</div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>© 2026 MiniAppStoreBD · App Store</span>
+      <a class="footer-publish-link" href="/appstore/">← Back to App Store</a>
+    </div>
+  </footer>
+
+  <script type="module" src="/appstore/console.js"></script>
+</body>
+</html>

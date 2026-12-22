@@ -1,0 +1,1390 @@
+// Unified Google Login Console for App Store (MiniAppStoreBD).
+// - Normal Google user -> Developer Console (Profile, Social Links, New/Update Submit, Low-KB JPEG compressor, My Submissions)
+// - muhammedomor.dev@gmail.com (verified) -> Super Admin Console (Analytics KPIs, Approval Queue, Live App CRUD,
+//   Reports, Developers Verified/Ban, Reviews moderation, Branding/Logo/OG upload, Settings, Blocked Keywords, Terms/Privacy, Banned Packages)
+
+import {
+  getLang, setLang, getTheme, setTheme,
+  t, catLabel, reportLabel, REPORT_REASONS,
+  DEFAULT_TERMS, DEFAULT_PRIVACY,
+} from '/appstore/i18n.js';
+import {
+  ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
+  watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
+  compressImageToDataUrl, compressCover1200x630,
+  getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
+  listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp,
+  listBannedPackages, banPackage, unbanPackage,
+  getDeveloperProfile, getDeveloperPrivate, saveDeveloperProfile, listAllDevelopers, adminUpdateDeveloperFlags,
+  createSubmission, listMySubmissions, listAllSubmissions, listSubmissionMedia,
+  updateSubmissionStatus, adminApproveAndPublishSubmission, deleteSubmission,
+  listAllReviewsAdmin, deleteReview,
+  listReportsAdmin, updateReportStatus, deleteReport,
+} from '/appstore/firebase-client.js';
+
+const BASE = '/appstore';
+const REPO_DEFAULT = 'muhammedomor-studio/appstore';
+
+const VIOLATION_PRESETS = [
+  'Gambling / Betting content',
+  'Adult / Pornography content',
+  'Malware / Scam / Phishing',
+  'Copyright / Impersonation',
+  'Broken APK / Invalid link',
+  'Incomplete description or screenshots',
+];
+
+const state = {
+  lang: getLang(),
+  theme: getTheme(),
+  user: null,
+  authReady: false,
+  authError: '',
+  isAdmin: false,
+  storeConfig: null,
+  logoAsset: null,
+  ogAsset: null,
+  profile: null,
+  priv: null,
+  mySubs: [],
+  myApps: [],
+  // Admin data
+  allApps: [],
+  allSubs: [],
+  allDevs: [],
+  allReports: [],
+  allReviews: [],
+  bannedPkgs: [],
+  queueFilter: 'all',
+  tab: 'my',
+  // Upload buffers (Developer submit)
+  subIcon: null,
+  subOg: null,
+  subShots: [],
+  subType: 'new',
+  profAvatar: undefined,
+  // Admin edit app
+  editingPkg: null,
+  editIcon: null,
+  editOg: null,
+  editShots: [],
+  editExistingMedia: [],
+  // Optional PAT in sessionStorage for direct GitHub Release APK uploads
+  ghPat: (() => { try { return sessionStorage.getItem('miniappstorebd_gh_pat') || ''; } catch { return ''; } })(),
+};
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, ms = 2800) {
+  const old = document.querySelector('.toast');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+function kbLabel(bytes) {
+  return `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`;
+}
+
+function syncChrome() {
+  const L = t(state.lang);
+  document.documentElement.lang = state.lang;
+  document.documentElement.setAttribute('data-theme', state.theme);
+  const titleEl = document.getElementById('console-brand-title');
+  if (titleEl) titleEl.textContent = state.isAdmin ? L.adminTitle : L.consoleTitle;
+  document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === state.lang));
+  const themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) themeBtn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
+  const slot = document.getElementById('auth-slot');
+  if (slot) {
+    if (state.user) {
+      const name = (state.user.displayName || 'User').split(' ')[0];
+      slot.innerHTML = `<button type="button" class="avatar-btn" id="con-signout" title="${esc(L.signOut)}">
+        ${state.user.photoURL ? `<img src="${esc(state.user.photoURL)}" alt="" referrerpolicy="no-referrer" />` : ''}
+        <span>${esc(name)}</span>
+      </button>`;
+      document.getElementById('con-signout')?.addEventListener('click', () => signOutUser());
+    } else {
+      slot.innerHTML = '';
+    }
+  }
+}
+
+function getCategories() {
+  const raw = state.storeConfig?.categories;
+  const list = Array.isArray(raw) && raw.length ? raw : ['Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games'];
+  return list.filter((c) => c && c !== 'All');
+}
+
+async function loadWorkspace() {
+  if (!state.user) return;
+  state.isAdmin = isAdminUser(state.user);
+  state.storeConfig = await getStoreConfig();
+  [state.profile, state.priv, state.mySubs] = await Promise.all([
+    getDeveloperProfile(state.user.uid),
+    getDeveloperPrivate(state.user.uid),
+    listMySubmissions(state.user.uid),
+  ]);
+  try {
+    const pubApps = await listPublishedApps();
+    state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
+  } catch { state.myApps = []; }
+
+  if (state.isAdmin) {
+    if (!['analytics', 'queue', 'apps', 'reports', 'devs', 'reviews', 'settings', 'bans'].includes(state.tab)) {
+      state.tab = 'analytics';
+    }
+    const [allApps, allSubs, allDevs, allReports, allReviews, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
+      listAllAppsAdmin().catch(() => []),
+      listAllSubmissions().catch(() => []),
+      listAllDevelopers().catch(() => []),
+      listReportsAdmin().catch(() => []),
+      listAllReviewsAdmin().catch(() => []),
+      listBannedPackages().catch(() => []),
+      getStoreAsset('logo').catch(() => null),
+      getStoreAsset('default_og').catch(() => null),
+    ]);
+    state.allApps = allApps || [];
+    state.allSubs = allSubs || [];
+    state.allDevs = allDevs || [];
+    state.allReports = allReports || [];
+    state.allReviews = allReviews || [];
+    state.bannedPkgs = bannedPkgs || [];
+    state.logoAsset = logoAsset;
+    state.ogAsset = ogAsset;
+  } else {
+    if (!['my', 'submit', 'profile'].includes(state.tab)) {
+      state.tab = state.profile ? 'my' : 'profile';
+    }
+  }
+}
+
+function renderLogin() {
+  const root = document.getElementById('console-root');
+  const bn = state.lang === 'bn';
+  root.innerHTML = `
+    <div class="panel" style="max-width:480px;margin:28px auto;text-align:center;padding:30px 22px;">
+      <img src="/appstore/assets/logo.png" alt="App Store" style="width:68px;height:68px;border-radius:18px;margin:0 auto 14px;background:#000;" />
+      <h1 style="margin:0 0 8px;font-size:1.5rem;">${bn ? 'App Store কনসোলে লগইন করুন' : 'Sign in to App Store Console'}</h1>
+      <p style="margin:0 0 20px;color:var(--ink-muted);font-size:0.9rem;">
+        ${bn
+          ? 'Google অ্যাকাউন্ট দিয়ে লগইন করে আপনার ডেভেলপার প্রোফাইল তৈরি করুন ও Android APK সাবমিট করুন। কোনো আলাদা পাসওয়ার্ড বা টোকেন লাগে না।'
+          : 'Sign in with Google to manage your developer profile and publish Android APKs. No password or token required.'}
+      </p>
+      ${state.authError ? `<div class="notice notice-error" style="margin-bottom:14px;text-align:left;">${esc(state.authError)}</div>` : ''}
+      <button type="button" class="btn btn-primary" id="google-login-btn" style="width:100%;">
+        ${bn ? 'Google দিয়ে লগইন করুন' : 'Continue with Google'}
+      </button>
+      <p style="margin:14px 0 0;font-size:0.78rem;color:var(--ink-muted);">
+        <a href="${BASE}/publish/" style="text-decoration:underline;">${bn ? 'টার্মস ও প্রাইভেসি পলিসি দেখুন' : 'Read Terms & Privacy Policy'}</a>
+      </p>
+    </div>
+  `;
+  document.getElementById('google-login-btn')?.addEventListener('click', async () => {
+    state.authError = '';
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      state.authError = formatAuthError(err, state.lang);
+      renderLogin();
+    }
+  });
+}
+
+function render() {
+  syncChrome();
+  if (!state.authReady) return;
+  if (!state.user) return renderLogin();
+  const root = document.getElementById('console-root');
+  if (state.isAdmin) renderAdminConsole(root);
+  else renderDeveloperConsole(root);
+}
+
+// ============================================================
+// DEVELOPER CONSOLE (Normal Google Users)
+// ============================================================
+function renderDeveloperConsole(root) {
+  const bn = state.lang === 'bn';
+  const tabs = [
+    { key: 'my', label: bn ? `আমার সাবমিশন (${state.mySubs.length})` : `My Submissions (${state.mySubs.length})` },
+    { key: 'submit', label: bn ? 'অ্যাপ সাবমিট করুন' : 'Submit App' },
+    { key: 'profile', label: bn ? 'প্রোফাইল' : 'Profile' },
+  ];
+  const bannedNotice = state.profile?.banned
+    ? `<div class="notice notice-error" style="margin-bottom:14px;">${bn ? 'আপনার ডেভেলপার অ্যাকাউন্টটি স্থগিত করা হয়েছে।' : 'Your developer account has been suspended.'}</div>`
+    : '';
+  root.innerHTML = `
+    ${bannedNotice}
+    <div class="tabs-bar">
+      ${tabs.map((tb) => `<button type="button" class="tab-btn ${state.tab === tb.key ? 'active' : ''}" data-con-tab="${tb.key}">${esc(tb.label)}</button>`).join('')}
+    </div>
+    <div id="con-body"></div>
+  `;
+  root.querySelectorAll('[data-con-tab]').forEach((b) => {
+    b.addEventListener('click', () => { state.tab = b.dataset.conTab; render(); });
+  });
+  const body = document.getElementById('con-body');
+  if (state.tab === 'profile') renderDevProfileTab(body);
+  else if (state.tab === 'submit') renderDevSubmitTab(body);
+  else renderDevMySubsTab(body);
+}
+
+function renderDevMySubsTab(body) {
+  const bn = state.lang === 'bn';
+  const L = t(state.lang);
+  if (state.mySubs.length === 0) {
+    body.innerHTML = `<div class="empty-state">
+      <h3 style="margin:0 0 6px;">${bn ? 'এখনো কোনো অ্যাপ সাবমিট করেননি' : 'No submissions yet'}</h3>
+      <p style="margin:0 0 14px;color:var(--ink-muted);">${bn ? 'আপনার প্রথম Android APK সাবমিট করুন।' : 'Submit your first Android APK for review.'}</p>
+      <button type="button" class="btn btn-primary btn-sm" id="go-submit-btn">${esc(L.submitNewBtn)}</button>
+    </div>`;
+    document.getElementById('go-submit-btn')?.addEventListener('click', () => { state.tab = 'submit'; render(); });
+    return;
+  }
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'আমার সাবমিশনসমূহ' : 'My Submissions'}</h2>
+    ${state.mySubs.map((s) => {
+      // STRICT: NEVER expose publishAfterMs or auto-approve countdown! Always show manual review message.
+      const stClass = s.status === 'approved' ? 'status-approved' : (s.status === 'rejected' ? 'status-rejected' : 'status-pending');
+      const stText = s.status === 'approved'
+        ? (bn ? 'প্রকাশিত (লাইভ)' : 'Published (Live)')
+        : s.status === 'rejected'
+          ? (bn ? 'প্রত্যাখ্যাত' : 'Rejected')
+          : L.underReviewNotice;
+      return `<div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(s.title)} <span class="mono" style="font-weight:400;color:var(--ink-muted);">v${esc(s.version)}</span></div>
+          <div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${esc(s.packageName)} · ${esc(s.submissionType === 'update' ? 'Update' : 'New')}</div>
+          <div style="font-size:0.82rem;margin-top:4px;" class="${stClass}">${esc(stText)}</div>
+          ${s.status === 'rejected' && s.adminNote ? `<div style="font-size:0.8rem;color:var(--danger);margin-top:2px;">${esc(s.adminNote)}</div>` : ''}
+        </div>
+        <div class="list-row-actions">
+          ${s.status === 'approved' ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(s.packageName)}" target="_blank">View Live</a>` : ''}
+          ${s.status === 'pending' ? `<button type="button" class="btn btn-danger-outline btn-sm" data-del-mysub="${esc(s.submissionId)}">${bn ? 'মুছুন' : 'Delete'}</button>` : ''}
+        </div>
+      </div>`;
+    }).join('')}
+  </div>`;
+  body.querySelectorAll('[data-del-mysub]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm(bn ? 'এই সাবমিশনটি মুছবেন?' : 'Delete this pending submission?')) return;
+      await deleteSubmission(btn.dataset.delMysub);
+      state.mySubs = await listMySubmissions(state.user.uid);
+      showToast(bn ? 'মুছে ফেলা হয়েছে।' : 'Deleted.');
+      render();
+    });
+  });
+}
+
+function renderDevProfileTab(body) {
+  const bn = state.lang === 'bn';
+  const p = state.profile;
+  const social = p?.socialLinks || {};
+  const avatarSrc = state.profAvatar !== undefined
+    ? (state.profAvatar?.dataUrl || state.user.photoURL || '/appstore/assets/logo.png')
+    : (p?.avatarDataUrl || p?.photoUrl || state.user.photoURL || '/appstore/assets/logo.png');
+  const liveUrl = p?.developerId ? `${BASE}/dev/${encodeURIComponent(p.developerId)}` : '';
+
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">${bn ? 'ডেভেলপার প্রোফাইল' : 'Developer Profile'}</h2>
+    ${liveUrl ? `<div class="notice notice-ok" style="margin-bottom:14px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+      <span>${bn ? 'পাবলিক প্রোফাইল:' : 'Public profile:'} <strong class="mono">https://omor.is-a.dev${esc(liveUrl)}</strong></span>
+      <a class="btn btn-outline btn-sm" href="${esc(liveUrl)}" target="_blank">${bn ? 'দেখুন' : 'Open'}</a>
+    </div>` : `<div class="notice" style="margin-bottom:14px;">${bn ? 'অ্যাপ সাবমিট করার আগে একটি ইউনিক ইউজারনেম (Developer ID) তৈরি করুন।' : 'Create a unique Developer ID before submitting apps.'}</div>`}
+
+    <form id="dev-profile-form">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-bottom:16px;">
+        <img id="prof-avatar-preview" src="${esc(avatarSrc)}" alt="Avatar" style="width:72px;height:72px;border-radius:999px;object-fit:cover;border:2px solid var(--border);" />
+        <div>
+          <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+            ${bn ? 'ছবি আপলোড (কম KB)' : 'Upload Avatar (Low KB)'}
+            <input type="file" id="prof-avatar-input" accept="image/*" hidden />
+          </label>
+          <div class="form-hint" id="prof-avatar-hint" style="margin-top:4px;">JPEG · max ~35 KB</div>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Developer ID (@username) *</label>
+          <input class="input mono" id="pf-devid" required maxlength="40" value="${esc(p?.developerId || '')}" ${p ? 'readonly' : ''} placeholder="my_studio" />
+          <span class="form-hint">${bn ? 'ছোট হাতের অক্ষর, সংখ্যা, - বা _ (পরে পরিবর্তন হবে না)' : 'Lowercase letters, numbers, - or _ (permanent)'}</span>
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'ডিসপ্লে নাম *' : 'Display Name *'}</label>
+          <input class="input" id="pf-name" required maxlength="60" value="${esc(p?.displayName || state.user.displayName || '')}" />
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'বায়ো' : 'Bio'}</label>
+          <textarea class="textarea" id="pf-bio" maxlength="400" style="min-height:72px;">${esc(p?.bio || '')}</textarea>
+        </div>
+        <div class="form-group">
+          <label>Website (https://...)</label>
+          <input class="input" id="pf-web" type="url" maxlength="250" value="${esc(p?.website || '')}" placeholder="https://example.com" />
+        </div>
+        <div class="form-group">
+          <label>WhatsApp (${bn ? 'শুধু প্রাইভেট' : 'Private only'})</label>
+          <input class="input" id="pf-wa" maxlength="32" value="${esc(state.priv?.whatsapp || '')}" placeholder="8801XXXXXXXXX" />
+        </div>
+        ${SOCIAL_KEYS.map((k) => `
+          <div class="form-group">
+            <label>${k.charAt(0).toUpperCase() + k.slice(1)} URL</label>
+            <input class="input" data-social="${k}" type="url" maxlength="260" value="${esc(social[k] || '')}" placeholder="https://..." />
+          </div>
+        `).join('')}
+      </div>
+      <div style="margin-top:16px;">
+        <button type="submit" class="btn btn-primary">${bn ? 'প্রোফাইল সেভ করুন' : 'Save Profile'}</button>
+      </div>
+    </form>
+  </div>`;
+
+  document.getElementById('prof-avatar-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const comp = await compressImageToDataUrl(file, { maxW: 256, maxH: 256, maxBytes: 38000, quality: 0.78 });
+      state.profAvatar = comp;
+      document.getElementById('prof-avatar-preview').src = comp.dataUrl;
+      document.getElementById('prof-avatar-hint').textContent = `Compressed: ${kbLabel(comp.byteSize)}`;
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('dev-profile-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const devId = document.getElementById('pf-devid').value.trim().toLowerCase();
+    if (!DEV_ID_REGEX.test(devId)) return showToast(bn ? 'সঠিক Developer ID দিন (৩–৪০ অক্ষর)।' : 'Invalid Developer ID (3–40 lowercase chars).');
+    const socialLinks = {};
+    body.querySelectorAll('[data-social]').forEach((inp) => { socialLinks[inp.dataset.social] = inp.value.trim(); });
+    try {
+      await saveDeveloperProfile({
+        user: state.user,
+        developerId: devId,
+        displayName: document.getElementById('pf-name').value.trim(),
+        bio: document.getElementById('pf-bio').value.trim(),
+        website: document.getElementById('pf-web').value.trim(),
+        avatarDataUrl: state.profAvatar !== undefined ? state.profAvatar.dataUrl : undefined,
+        socialLinks,
+        whatsapp: document.getElementById('pf-wa').value.trim(),
+      });
+      state.profAvatar = undefined;
+      state.profile = await getDeveloperProfile(state.user.uid);
+      state.priv = await getDeveloperPrivate(state.user.uid);
+      showToast(bn ? 'প্রোফাইল সংরক্ষিত হয়েছে!' : 'Profile saved!');
+      render();
+    } catch (err) { showToast(err.message || 'Save failed.'); }
+  });
+}
+
+function renderDevSubmitTab(body) {
+  const bn = state.lang === 'bn';
+  if (!state.profile) {
+    body.innerHTML = `<div class="notice notice-warn">
+      ${bn ? 'প্রথমে Profile ট্যাব থেকে আপনার ডেভেলপার প্রোফাইল তৈরি করুন।' : 'Please create your Developer Profile first in the Profile tab.'}
+      <button type="button" class="btn btn-primary btn-sm" id="goto-prof" style="margin-left:8px;">${bn ? 'প্রোফাইলে যান' : 'Go to Profile'}</button>
+    </div>`;
+    document.getElementById('goto-prof')?.addEventListener('click', () => { state.tab = 'profile'; render(); });
+    return;
+  }
+
+  const cats = getCategories();
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'নতুন অ্যাপ বা আপডেট সাবমিট করুন' : 'Submit New App or Update'}</h2>
+    <p class="form-hint" style="margin:0 0 14px;">${bn ? 'প্রতিটি সাবমিশন রিভিউয়ের পর (সাধারণত ৫–৬০ মিনিট) প্রকাশিত হয়।' : 'Every submission goes through review (typically 5–60 minutes) before going live.'}</p>
+
+    <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm ${state.subType === 'new' ? 'btn-primary' : 'btn-outline'}" id="mode-new">${bn ? 'নতুন অ্যাপ' : 'New App'}</button>
+      <button type="button" class="btn btn-sm ${state.subType === 'update' ? 'btn-primary' : 'btn-outline'}" id="mode-upd">${bn ? 'আপডেট' : 'Update Existing'}</button>
+    </div>
+
+    ${state.subType === 'update' && state.myApps.length ? `
+      <div class="form-group" style="margin-bottom:12px;">
+        <label>${bn ? 'আপনার কোন অ্যাপটি আপডেট করবেন?' : 'Select your app to update'}</label>
+        <select class="select" id="pick-my-app">
+          <option value="">— Select —</option>
+          ${state.myApps.map((a) => `<option value="${esc(a.packageName)}">${esc(a.title)} (${esc(a.packageName)} · v${esc(a.version)})</option>`).join('')}
+        </select>
+      </div>
+    ` : ''}
+
+    <form id="sub-form">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Package Name * (unique)</label>
+          <input class="input mono" id="sf-pkg" required placeholder="com.author.appname" />
+        </div>
+        <div class="form-group">
+          <label>App Name *</label>
+          <input class="input" id="sf-title" required maxlength="80" />
+        </div>
+        <div class="form-group">
+          <label>Version *</label>
+          <input class="input" id="sf-ver" required maxlength="32" value="1.0.0" />
+        </div>
+        <div class="form-group">
+          <label>Category *</label>
+          <select class="select" id="sf-cat">${cats.map((c) => `<option value="${esc(c)}">${esc(catLabel(c, state.lang))}</option>`).join('')}</select>
+        </div>
+        <div class="form-group full">
+          <label>Short Description * (10–160 chars)</label>
+          <input class="input" id="sf-short" required minlength="10" maxlength="160" />
+        </div>
+        <div class="form-group full">
+          <label>Full Description</label>
+          <textarea class="textarea" id="sf-full" maxlength="4000"></textarea>
+        </div>
+        <div class="form-group full">
+          <label>APK Download URL (https://...) *</label>
+          <input class="input" id="sf-url" type="url" required maxlength="600" placeholder="https://github.com/.../app-release.apk" />
+        </div>
+        <div class="form-group">
+          <label>Size (e.g. 12 MB)</label>
+          <input class="input" id="sf-size" maxlength="32" />
+        </div>
+        <div class="form-group">
+          <label>Min Android</label>
+          <input class="input" id="sf-min" maxlength="40" value="Android 7.0+" />
+        </div>
+        <div class="form-group full">
+          <label>SHA-256 Checksum (optional)</label>
+          <input class="input mono" id="sf-sha" maxlength="128" />
+        </div>
+        <div class="form-group full">
+          <label>What's New / Changelog</label>
+          <textarea class="textarea" id="sf-changelog" maxlength="1500" style="min-height:70px;"></textarea>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="sf-offline" /> Works offline</label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="sf-noads" /> No ads</label>
+        </div>
+
+        <div class="form-group">
+          <label>App Icon (auto-compressed JPEG)</label>
+          <input type="file" class="input" id="sf-icon-file" accept="image/*" />
+          <span class="form-hint" id="sf-icon-hint">${state.subIcon ? `Ready: ${kbLabel(state.subIcon.byteSize)}` : 'Optional (or paste Icon URL below)'}</span>
+          <input class="input" id="sf-icon-url" type="url" placeholder="Or Icon URL https://..." />
+        </div>
+        <div class="form-group">
+          <label>WhatsApp / FB Banner (1200×630 JPEG)</label>
+          <input type="file" class="input" id="sf-og-file" accept="image/*" />
+          <span class="form-hint" id="sf-og-hint">${state.subOg ? `Ready: ${kbLabel(state.subOg.byteSize)}` : 'Auto-compressed low KB'}</span>
+          <input class="input" id="sf-og-url" type="url" placeholder="Or Banner URL https://..." />
+        </div>
+        <div class="form-group full">
+          <label>Screenshots (up to 6, auto-compressed low-KB JPEG)</label>
+          <input type="file" class="input" id="sf-shots-file" accept="image/*" multiple />
+          <div class="shot-admin-grid" id="sf-shots-grid"></div>
+        </div>
+
+        <div class="form-group full">
+          <label style="font-size:0.82rem;color:var(--ink-muted);">WhatsApp / Facebook Share Preview</label>
+          <div class="og-preview">
+            <img class="og-preview-img" id="og-prev-img" src="${esc(state.subOg?.dataUrl || '/appstore/assets/default-og.jpg')}" alt="Preview" />
+            <div class="og-preview-body">
+              <div class="og-preview-domain">omor.is-a.dev</div>
+              <div class="og-preview-title" id="og-prev-title">App Name — App Store</div>
+              <div class="og-preview-desc" id="og-prev-desc">Short description appears here...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group full">
+          <label style="display:flex;align-items:flex-start;gap:8px;font-weight:500;">
+            <input type="checkbox" id="sf-terms" required />
+            <span>${bn ? 'আমি <a href="/appstore/publish/" target="_blank" style="text-decoration:underline;">টার্মস অ্যান্ড কন্ডিশনস</a> মেনে নিচ্ছি। কোনো জুয়া, বেটিং, পর্ন বা ম্যালওয়্যার নেই।' : 'I accept the <a href="/appstore/publish/" target="_blank" style="text-decoration:underline;">Terms & Conditions</a>. No gambling, betting, adult content, or malware.'}</span>
+          </label>
+        </div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <button type="submit" class="btn btn-primary" id="sub-submit-btn">${bn ? 'রিভিউয়ের জন্য সাবমিট করুন' : 'Submit for Review'}</button>
+      </div>
+    </form>
+  </div>`;
+
+  const renderShots = () => {
+    const grid = document.getElementById('sf-shots-grid');
+    if (!grid) return;
+    grid.innerHTML = state.subShots.map((m, i) => `<div class="shot-admin-item">
+      <img src="${m.dataUrl}" alt="" />
+      <div class="shot-admin-foot"><span>${kbLabel(m.byteSize)}</span><button type="button" data-rm-subshot="${i}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div>
+    </div>`).join('');
+    grid.querySelectorAll('[data-rm-subshot]').forEach((b) => {
+      b.addEventListener('click', () => { state.subShots.splice(Number(b.dataset.rmSubshot), 1); renderShots(); });
+    });
+  };
+  renderShots();
+
+  document.getElementById('mode-new')?.addEventListener('click', () => { state.subType = 'new'; render(); });
+  document.getElementById('mode-upd')?.addEventListener('click', () => { state.subType = 'update'; render(); });
+  document.getElementById('pick-my-app')?.addEventListener('change', (e) => {
+    const app = state.myApps.find((a) => a.packageName === e.target.value);
+    if (!app) return;
+    document.getElementById('sf-pkg').value = app.packageName;
+    document.getElementById('sf-title').value = app.title;
+    document.getElementById('sf-cat').value = app.category || 'Utilities';
+    document.getElementById('sf-short').value = app.shortDesc || '';
+    document.getElementById('sf-full').value = app.fullDesc || '';
+    document.getElementById('sf-min').value = app.minAndroid || 'Android 7.0+';
+    document.getElementById('sf-offline').checked = Boolean(app.offline);
+    document.getElementById('sf-noads').checked = Boolean(app.noAds);
+    document.getElementById('og-prev-title').textContent = `${app.title} — App Store`;
+    document.getElementById('og-prev-desc').textContent = app.shortDesc || '';
+  });
+
+  document.getElementById('sf-title')?.addEventListener('input', (e) => {
+    document.getElementById('og-prev-title').textContent = `${e.target.value || 'App Name'} — App Store`;
+  });
+  document.getElementById('sf-short')?.addEventListener('input', (e) => {
+    document.getElementById('og-prev-desc').textContent = e.target.value || 'Short description appears here...';
+  });
+  document.getElementById('sf-icon-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      state.subIcon = await compressImageToDataUrl(f, { maxW: 320, maxH: 320, maxBytes: 55000, quality: 0.78 });
+      document.getElementById('sf-icon-hint').textContent = `Compressed: ${kbLabel(state.subIcon.byteSize)}`;
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById('sf-og-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      state.subOg = await compressCover1200x630(f, 88000);
+      document.getElementById('sf-og-hint').textContent = `Compressed: ${kbLabel(state.subOg.byteSize)}`;
+      document.getElementById('og-prev-img').src = state.subOg.dataUrl;
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById('sf-shots-file')?.addEventListener('change', async (e) => {
+    for (const f of [...(e.target.files || [])]) {
+      if (state.subShots.length >= 6) break;
+      try {
+        const comp = await compressImageToDataUrl(f, { maxW: 720, maxH: 1280, maxBytes: 75000, quality: 0.72 });
+        state.subShots.push(comp);
+      } catch (err) { showToast(err.message); }
+    }
+    renderShots();
+  });
+
+  document.getElementById('sub-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pkg = document.getElementById('sf-pkg').value.trim().toLowerCase();
+    if (!PKG_REGEX.test(pkg)) return showToast('Invalid package name (e.g. com.author.app).');
+    const btn = document.getElementById('sub-submit-btn');
+    btn.disabled = true;
+    const mediaItems = [];
+    if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
+    if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
+    state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
+    try {
+      await createSubmission({
+        user: state.user,
+        profile: state.profile,
+        submissionType: state.subType,
+        packageName: pkg,
+        title: document.getElementById('sf-title').value.trim(),
+        shortDesc: document.getElementById('sf-short').value.trim(),
+        fullDesc: document.getElementById('sf-full').value.trim(),
+        category: document.getElementById('sf-cat').value,
+        version: document.getElementById('sf-ver').value.trim(),
+        minAndroid: document.getElementById('sf-min').value.trim(),
+        size: document.getElementById('sf-size').value.trim(),
+        sha256: document.getElementById('sf-sha').value.trim(),
+        downloadUrl: document.getElementById('sf-url').value.trim(),
+        changelog: document.getElementById('sf-changelog').value.trim(),
+        iconUrl: document.getElementById('sf-icon-url').value.trim(),
+        ogImageUrl: document.getElementById('sf-og-url').value.trim(),
+        screenshotUrls: [],
+        offline: document.getElementById('sf-offline').checked,
+        noAds: document.getElementById('sf-noads').checked,
+        mediaItems,
+        storeConfig: state.storeConfig,
+      });
+      state.subIcon = null; state.subOg = null; state.subShots = [];
+      state.mySubs = await listMySubmissions(state.user.uid);
+      state.tab = 'my';
+      // Always show neutral manual review confirmation (never reveal keyword flag or auto-approve!)
+      showToast(t(state.lang).underReviewNotice, 4000);
+      render();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || 'Submission failed.', 4500);
+    }
+  });
+}
+
+// ============================================================
+// SUPER ADMIN CONSOLE (muhammedomor.dev@gmail.com ONLY)
+// ============================================================
+function renderAdminConsole(root) {
+  const pendingCount = state.allSubs.filter((s) => s.status === 'pending' || s.status === 'flagged').length;
+  const openRepCount = state.allReports.filter((r) => r.status === 'open').length;
+  const tabs = [
+    { key: 'analytics', label: 'Analytics' },
+    { key: 'queue', label: `Queue (${pendingCount})` },
+    { key: 'apps', label: `Live Apps (${state.allApps.length})` },
+    { key: 'reports', label: `Reports (${openRepCount})` },
+    { key: 'devs', label: `Developers (${state.allDevs.length})` },
+    { key: 'reviews', label: `Reviews (${state.allReviews.length})` },
+    { key: 'bans', label: `Banned (${state.bannedPkgs.length})` },
+    { key: 'settings', label: 'Settings & OG' },
+  ];
+  root.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <span class="notice notice-ok" style="padding:6px 12px;font-size:0.8rem;">Admin: <strong>${esc(ADMIN_EMAIL)}</strong></span>
+      <a class="btn btn-outline btn-sm" href="${BASE}/" target="_blank">Open Public Store ↗</a>
+    </div>
+    <div class="tabs-bar">
+      ${tabs.map((tb) => `<button type="button" class="tab-btn ${state.tab === tb.key ? 'active' : ''}" data-adm-tab="${tb.key}">${esc(tb.label)}</button>`).join('')}
+    </div>
+    <div id="adm-body"></div>
+  `;
+  root.querySelectorAll('[data-adm-tab]').forEach((b) => {
+    b.addEventListener('click', () => { state.tab = b.dataset.admTab; state.editingPkg = null; render(); });
+  });
+  const body = document.getElementById('adm-body');
+  if (state.tab === 'analytics') renderAdmAnalytics(body);
+  else if (state.tab === 'queue') renderAdmQueue(body);
+  else if (state.tab === 'apps') renderAdmApps(body);
+  else if (state.tab === 'reports') renderAdmReports(body);
+  else if (state.tab === 'devs') renderAdmDevs(body);
+  else if (state.tab === 'reviews') renderAdmReviews(body);
+  else if (state.tab === 'bans') renderAdmBans(body);
+  else if (state.tab === 'settings') renderAdmSettings(body);
+}
+
+function renderAdmAnalytics(body) {
+  const liveCount = state.allApps.filter((a) => a.status === 'published').length;
+  const totalDl = state.allApps.reduce((s, a) => s + Number(a.downloadCount || 0), 0);
+  const flaggedCount = state.allSubs.filter((s) => s.status === 'flagged').length;
+  const pendingCount = state.allSubs.filter((s) => s.status === 'pending').length;
+  const verifiedDevs = state.allDevs.filter((d) => d.verified).length;
+  const openReports = state.allReports.filter((r) => r.status === 'open').length;
+  const topApps = [...state.allApps].sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0)).slice(0, 8);
+
+  body.innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-val">${liveCount}</div><div class="kpi-lbl">Published Apps</div></div>
+      <div class="kpi-card"><div class="kpi-val">${totalDl}</div><div class="kpi-lbl">Completed Downloads</div></div>
+      <div class="kpi-card"><div class="kpi-val">${pendingCount} / ${flaggedCount}</div><div class="kpi-lbl">Pending / Flagged</div></div>
+      <div class="kpi-card"><div class="kpi-val">${openReports}</div><div class="kpi-lbl">Open Reports</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.allReviews.length}</div><div class="kpi-lbl">Total Reviews</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.allDevs.length}</div><div class="kpi-lbl">Developers (${verifiedDevs} ✓)</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.bannedPkgs.length}</div><div class="kpi-lbl">Banned Packages</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.storeConfig?.autoApproveEnabled !== false ? 'ON' : 'OFF'}</div><div class="kpi-lbl">Auto-Approve (${state.storeConfig?.minDelayMin ?? 5}–${state.storeConfig?.maxDelayMin ?? 60}m)</div></div>
+    </div>
+    <div class="panel">
+      <h2 style="margin:0 0 10px;font-size:1.1rem;">Top Apps</h2>
+      ${topApps.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No live apps yet.</p>` : topApps.map((a, i) => `
+        <div class="list-row" style="align-items:center;">
+          <strong style="width:28px;">#${i + 1}</strong>
+          <div class="list-row-meta">
+            <strong>${esc(a.title)}</strong> <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">(${esc(a.packageName)})</span>
+            <div style="font-size:0.8rem;color:var(--ink-muted);">${a.downloadCount || 0} downloads · v${esc(a.version)} · ${esc(a.status)}</div>
+          </div>
+          <a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">Open</a>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderAdmQueue(body) {
+  const filters = ['all', 'pending', 'flagged', 'approved', 'rejected'];
+  const list = state.allSubs.filter((s) => state.queueFilter === 'all' || s.status === state.queueFilter);
+  body.innerHTML = `
+    <div class="sort-pills">
+      ${filters.map((f) => `<button type="button" class="sort-btn ${state.queueFilter === f ? 'active' : ''}" data-qf="${f}">${f.toUpperCase()} (${f === 'all' ? state.allSubs.length : state.allSubs.filter((x) => x.status === f).length})</button>`).join('')}
+    </div>
+    <div class="panel">
+      ${list.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No submissions in this queue.</p>` : list.map((s) => {
+        const dueMin = s.publishAfterMs ? Math.round((s.publishAfterMs - Date.now()) / 60000) : null;
+        return `<div class="list-row">
+          <div class="list-row-meta">
+            <div style="font-weight:700;">${esc(s.title)} <span class="mono" style="font-weight:400;">v${esc(s.version)}</span></div>
+            <div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${esc(s.packageName)} · by @${esc(s.developerId)} (${esc(s.submissionType || 'new')})</div>
+            <div style="font-size:0.8rem;margin-top:4px;">
+              <span class="status-${esc(s.status)}">${esc(s.status.toUpperCase())}</span>
+              ${s.status === 'pending' && dueMin !== null ? ` · <span style="color:var(--ink-muted);">Auto-publish in ${dueMin > 0 ? `${dueMin} min` : 'next cron run'}</span>` : ''}
+            </div>
+            ${s.flaggedReason ? `<div class="notice notice-error" style="margin-top:6px;padding:6px 10px;font-size:0.78rem;">⚠️ ${esc(s.flaggedReason)}</div>` : ''}
+            <div style="font-size:0.8rem;color:var(--ink-secondary);margin-top:4px;">${esc(s.shortDesc)}</div>
+            ${s.downloadUrl ? `<div class="mono" style="font-size:0.72rem;margin-top:4px;"><a href="${esc(s.downloadUrl)}" target="_blank" style="text-decoration:underline;">APK Link ↗</a></div>` : ''}
+            <div id="sub-media-${esc(s.submissionId)}"></div>
+          </div>
+          <div class="list-row-actions">
+            ${s.hasPendingMedia ? `<button type="button" class="btn btn-outline btn-sm" data-view-media="${esc(s.submissionId)}">Media (${s.mediaCount || 0})</button>` : ''}
+            ${s.status !== 'approved' ? `<button type="button" class="btn btn-primary btn-sm" data-approve-sub="${esc(s.submissionId)}">Approve Now</button>` : ''}
+            ${s.status === 'pending' ? `<button type="button" class="btn btn-outline btn-sm" data-hold-sub="${esc(s.submissionId)}">Hold</button>` : ''}
+            ${s.status !== 'rejected' ? `<button type="button" class="btn btn-danger-outline btn-sm" data-reject-sub="${esc(s.submissionId)}">Reject</button>` : ''}
+            <button type="button" class="btn btn-danger btn-sm" data-ban-sub="${esc(s.submissionId)}">Ban & Del</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  `;
+
+  body.querySelectorAll('[data-qf]').forEach((b) => b.addEventListener('click', () => { state.queueFilter = b.dataset.qf; render(); }));
+  body.querySelectorAll('[data-view-media]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.viewMedia;
+      const slot = document.getElementById(`sub-media-${id}`);
+      const items = await listSubmissionMedia(id);
+      slot.innerHTML = `<div class="shot-admin-grid">${items.map((m) => `<div class="shot-admin-item"><img src="${m.dataUrl}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><span>${kbLabel(m.byteSize)}</span></div></div>`).join('')}</div>`;
+    });
+  });
+  body.querySelectorAll('[data-approve-sub]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sub = state.allSubs.find((x) => x.submissionId === btn.dataset.approveSub);
+      if (!sub) return;
+      btn.disabled = true;
+      await adminApproveAndPublishSubmission(sub);
+      showToast(`Approved & published ${sub.packageName}!`);
+      await loadWorkspace();
+      render();
+    });
+  });
+  body.querySelectorAll('[data-hold-sub]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await updateSubmissionStatus(btn.dataset.holdSub, 'flagged', 'Held for manual review');
+      await loadWorkspace();
+      render();
+    });
+  });
+  body.querySelectorAll('[data-reject-sub]').forEach((btn) => {
+    btn.addEventListener('click', () => openRejectModal(btn.dataset.rejectSub));
+  });
+  body.querySelectorAll('[data-ban-sub]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sub = state.allSubs.find((x) => x.submissionId === btn.dataset.banSub);
+      if (!sub || !confirm(`Ban package "${sub.packageName}" permanently and delete submission?`)) return;
+      await banPackage(sub.packageName, 'Violates store guidelines');
+      await deleteSubmission(sub.submissionId);
+      showToast(`Banned ${sub.packageName}`);
+      await loadWorkspace();
+      render();
+    });
+  });
+}
+
+function openRejectModal(submissionId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `<div class="modal-box">
+    <h3>Reject Submission</h3>
+    <div class="form-group" style="margin-bottom:10px;">
+      <label>Preset reason</label>
+      <select class="select" id="rej-preset">
+        ${VIOLATION_PRESETS.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Additional note (visible to developer)</label>
+      <textarea class="textarea" id="rej-note" style="min-height:70px;"></textarea>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" id="rej-cancel">Cancel</button>
+      <button type="button" class="btn btn-danger btn-sm" id="rej-confirm">Reject</button>
+    </div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.querySelector('#rej-cancel').addEventListener('click', close);
+  wrap.querySelector('#rej-confirm').addEventListener('click', async () => {
+    const note = [wrap.querySelector('#rej-preset').value, wrap.querySelector('#rej-note').value.trim()].filter(Boolean).join(' — ');
+    await updateSubmissionStatus(submissionId, 'rejected', note);
+    close();
+    showToast('Submission rejected.');
+    await loadWorkspace();
+    render();
+  });
+}
+
+function renderAdmApps(body) {
+  if (state.editingPkg !== null) return renderAdmAppEditor(body);
+  body.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:1.15rem;">Live Catalog Control</h2>
+      <button type="button" class="btn btn-primary btn-sm" id="new-live-app">+ Add / Publish App</button>
+    </div>
+    <div class="panel">
+      ${state.allApps.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No apps in Firestore catalog yet.</p>` : state.allApps.map((a) => `
+        <div class="list-row">
+          <div class="list-row-meta">
+            <div style="font-weight:700;">${esc(a.title)} <span class="mono" style="font-weight:400;">v${esc(a.version)}</span> ${a.featured ? '⭐' : ''} ${a.editorsPick ? '🏅' : ''}</div>
+            <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${esc(a.packageName)} · ${esc(a.developerName)}</div>
+            <div style="font-size:0.8rem;"><span class="status-${esc(a.status)}">${esc(a.status.toUpperCase())}</span> · ${a.downloadCount || 0} completed downloads</div>
+          </div>
+          <div class="list-row-actions">
+            <button type="button" class="btn btn-outline btn-sm" data-edit-app="${esc(a.packageName)}">Edit</button>
+            <a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">View</a>
+            <button type="button" class="btn btn-outline btn-sm" data-toggle-hide="${esc(a.packageName)}">${a.status === 'published' ? 'Hide' : 'Publish'}</button>
+            <button type="button" class="btn btn-danger btn-sm" data-del-app="${esc(a.packageName)}">Delete</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+  document.getElementById('new-live-app')?.addEventListener('click', () => {
+    state.editingPkg = ''; state.editIcon = null; state.editOg = null; state.editShots = []; state.editExistingMedia = []; render();
+  });
+  body.querySelectorAll('[data-edit-app]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      state.editingPkg = b.dataset.editApp;
+      state.editIcon = null; state.editOg = null; state.editShots = [];
+      state.editExistingMedia = await listAppMedia(state.editingPkg);
+      render();
+    });
+  });
+  body.querySelectorAll('[data-toggle-hide]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const app = state.allApps.find((x) => x.packageName === b.dataset.toggleHide);
+      if (!app) return;
+      await adminSaveApp({ ...app, status: app.status === 'published' ? 'hidden' : 'published' });
+      await loadWorkspace();
+      render();
+    });
+  });
+  body.querySelectorAll('[data-del-app]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const pkg = b.dataset.delApp;
+      if (!confirm(`Delete "${pkg}" permanently?`)) return;
+      await adminDeleteApp(pkg);
+      showToast(`Deleted ${pkg}`);
+      await loadWorkspace();
+      render();
+    });
+  });
+}
+
+function renderAdmAppEditor(body) {
+  const existing = state.editingPkg ? state.allApps.find((a) => a.packageName === state.editingPkg) : null;
+  const cats = getCategories();
+  body.innerHTML = `<div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h2 style="margin:0;font-size:1.15rem;">${existing ? `Edit ${esc(existing.packageName)}` : 'Publish New Live App'}</h2>
+      <button type="button" class="btn btn-outline btn-sm" id="cancel-edit-app">← Back</button>
+    </div>
+    <form id="adm-app-form">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Package Name *</label>
+          <input class="input mono" id="af-pkg" required value="${esc(existing?.packageName || '')}" ${existing ? 'readonly' : ''} placeholder="com.miniappstorebd.app" />
+        </div>
+        <div class="form-group">
+          <label>Title *</label>
+          <input class="input" id="af-title" required maxlength="80" value="${esc(existing?.title || '')}" />
+        </div>
+        <div class="form-group">
+          <label>Developer Name</label>
+          <input class="input" id="af-devname" maxlength="60" value="${esc(existing?.developerName || 'MiniAppStoreBD')}" />
+        </div>
+        <div class="form-group">
+          <label>Developer ID (@handle)</label>
+          <input class="input mono" id="af-devid" maxlength="40" value="${esc(existing?.developerId || 'miniappstorebd')}" />
+        </div>
+        <div class="form-group">
+          <label>Category</label>
+          <select class="select" id="af-cat">${cats.map((c) => `<option value="${esc(c)}" ${existing?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        </div>
+        <div class="form-group">
+          <label>Version *</label>
+          <input class="input" id="af-ver" required maxlength="32" value="${esc(existing?.version || '1.0.0')}" />
+        </div>
+        <div class="form-group">
+          <label>Size</label>
+          <input class="input" id="af-size" maxlength="32" value="${esc(existing?.size || '')}" placeholder="12 MB" />
+        </div>
+        <div class="form-group">
+          <label>Status</label>
+          <select class="select" id="af-status">
+            <option value="published" ${existing?.status === 'published' ? 'selected' : ''}>published</option>
+            <option value="hidden" ${existing?.status === 'hidden' ? 'selected' : ''}>hidden</option>
+            <option value="banned" ${existing?.status === 'banned' ? 'selected' : ''}>banned</option>
+          </select>
+        </div>
+        <div class="form-group full">
+          <label>Short Description * (max 160)</label>
+          <input class="input" id="af-short" required maxlength="160" value="${esc(existing?.shortDesc || '')}" />
+        </div>
+        <div class="form-group full">
+          <label>Full Description</label>
+          <textarea class="textarea" id="af-full" maxlength="4000">${esc(existing?.fullDesc || '')}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>APK Download URL (https://...)</label>
+          <input class="input" id="af-url" type="url" maxlength="600" value="${esc(existing?.downloadUrl || '')}" />
+        </div>
+        <div class="form-group full">
+          <label>What's New / Changelog</label>
+          <textarea class="textarea" id="af-change" maxlength="1500" style="min-height:70px;">${esc(existing?.changelog || '')}</textarea>
+        </div>
+        <div class="form-group">
+          <label>SHA-256</label>
+          <input class="input mono" id="af-sha" maxlength="128" value="${esc(existing?.sha256 || '')}" />
+        </div>
+        <div class="form-group">
+          <label>Min Android</label>
+          <input class="input" id="af-min" maxlength="40" value="${esc(existing?.minAndroid || 'Android 7.0+')}" />
+        </div>
+        <div class="form-group full" style="display:flex;flex-wrap:wrap;flex-direction:row;gap:14px;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-offline" ${existing?.offline ? 'checked' : ''} /> Offline</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-noads" ${existing?.noAds ? 'checked' : ''} /> No ads</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-featured" ${existing?.featured ? 'checked' : ''} /> Featured</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-editors" ${existing?.editorsPick ? 'checked' : ''} /> Editor's Pick</label>
+        </div>
+        <div class="form-group">
+          <label>Upload Compressed Icon</label>
+          <input type="file" class="input" id="af-icon-file" accept="image/*" />
+          <span class="form-hint" id="af-icon-hint"></span>
+        </div>
+        <div class="form-group">
+          <label>Upload Compressed OG Banner (1200×630)</label>
+          <input type="file" class="input" id="af-og-file" accept="image/*" />
+          <span class="form-hint" id="af-og-hint"></span>
+        </div>
+        <div class="form-group full">
+          <label>Add Compressed Screenshots</label>
+          <input type="file" class="input" id="af-shots-file" accept="image/*" multiple />
+        </div>
+      </div>
+
+      ${state.editExistingMedia.length ? `
+        <div style="margin-top:12px;">
+          <div style="font-size:0.82rem;font-weight:600;">Stored Media (${state.editExistingMedia.length})</div>
+          <div class="shot-admin-grid">
+            ${state.editExistingMedia.map((m) => `<div class="shot-admin-item"><img src="${m.dataUrl}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><button type="button" data-del-media="${esc(m.id)}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div></div>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div style="margin-top:16px;">
+        <button type="submit" class="btn btn-primary">Save App Live</button>
+      </div>
+    </form>
+
+    <details style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px;">
+      <summary style="cursor:pointer;font-weight:600;font-size:0.9rem;">Optional: Upload APK directly to GitHub Releases</summary>
+      <p class="form-hint">Only needed if you want to upload an APK binary from this browser without using GitHub UI. Token stays in sessionStorage only.</p>
+      <div class="form-grid" style="margin-top:10px;">
+        <div class="form-group">
+          <label>GitHub PAT (repo scope, session only)</label>
+          <input class="input mono" id="gh-pat-input" type="password" value="${esc(state.ghPat)}" placeholder="ghp_..." />
+        </div>
+        <div class="form-group">
+          <label>APK File</label>
+          <input class="input" id="gh-apk-file" type="file" accept=".apk" />
+        </div>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" id="gh-upload-apk-btn" style="margin-top:10px;">Upload APK to Release</button>
+    </details>
+  </div>`;
+
+  document.getElementById('cancel-edit-app')?.addEventListener('click', () => { state.editingPkg = null; render(); });
+  document.getElementById('af-icon-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (f) { state.editIcon = await compressImageToDataUrl(f, { maxW: 320, maxH: 320, maxBytes: 55000 }); document.getElementById('af-icon-hint').textContent = kbLabel(state.editIcon.byteSize); }
+  });
+  document.getElementById('af-og-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (f) { state.editOg = await compressCover1200x630(f, 88000); document.getElementById('af-og-hint').textContent = kbLabel(state.editOg.byteSize); }
+  });
+  document.getElementById('af-shots-file')?.addEventListener('change', async (e) => {
+    for (const f of [...(e.target.files || [])]) {
+      if (state.editShots.length >= 6) break;
+      state.editShots.push(await compressImageToDataUrl(f, { maxW: 720, maxH: 1280, maxBytes: 75000, quality: 0.72 }));
+    }
+    showToast(`${state.editShots.length} screenshot(s) ready to save.`);
+  });
+  body.querySelectorAll('[data-del-media]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await adminDeleteAppMedia(state.editingPkg, btn.dataset.delMedia);
+      state.editExistingMedia = await listAppMedia(state.editingPkg);
+      render();
+    });
+  });
+
+  document.getElementById('adm-app-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pkg = document.getElementById('af-pkg').value.trim().toLowerCase();
+    try {
+      await adminSaveApp({
+        packageName: pkg,
+        ownerId: existing?.ownerId || state.user.uid,
+        developerId: document.getElementById('af-devid').value.trim().toLowerCase() || 'miniappstorebd',
+        developerName: document.getElementById('af-devname').value.trim() || 'MiniAppStoreBD',
+        title: document.getElementById('af-title').value.trim(),
+        shortDesc: document.getElementById('af-short').value.trim(),
+        fullDesc: document.getElementById('af-full').value.trim(),
+        category: document.getElementById('af-cat').value,
+        version: document.getElementById('af-ver').value.trim(),
+        minAndroid: document.getElementById('af-min').value.trim(),
+        size: document.getElementById('af-size').value.trim(),
+        sha256: document.getElementById('af-sha').value.trim(),
+        downloadUrl: document.getElementById('af-url').value.trim(),
+        changelog: document.getElementById('af-change').value.trim(),
+        iconUrl: existing?.iconUrl || '',
+        ogImageUrl: existing?.ogImageUrl || '',
+        screenshotUrls: existing?.screenshotUrls || [],
+        offline: document.getElementById('af-offline').checked,
+        noAds: document.getElementById('af-noads').checked,
+        featured: document.getElementById('af-featured').checked,
+        editorsPick: document.getElementById('af-editors').checked,
+        status: document.getElementById('af-status').value,
+      });
+      if (state.editIcon) await adminSaveAppMediaItem(pkg, 'icon_0', { kind: 'icon', order: 0, ...state.editIcon });
+      if (state.editOg) await adminSaveAppMediaItem(pkg, 'og_0', { kind: 'og', order: 0, ...state.editOg });
+      for (let i = 0; i < state.editShots.length; i++) {
+        await adminSaveAppMediaItem(pkg, `shot_${Date.now().toString(36)}_${i}`, { kind: 'screenshot', order: i + 1, ...state.editShots[i] });
+      }
+      state.editingPkg = null;
+      showToast('App saved live!');
+      await loadWorkspace();
+      render();
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('gh-upload-apk-btn')?.addEventListener('click', async () => {
+    const token = document.getElementById('gh-pat-input').value.trim();
+    const file = document.getElementById('gh-apk-file').files?.[0];
+    const pkg = document.getElementById('af-pkg').value.trim().toLowerCase();
+    const ver = document.getElementById('af-ver').value.trim();
+    if (!token || !file || !pkg || !ver) return showToast('Enter PAT, package name, version, and choose an APK file.');
+    try { sessionStorage.setItem('miniappstorebd_gh_pat', token); state.ghPat = token; } catch {}
+    const tag = `${pkg}-v${ver}`;
+    try {
+      let relRes = await fetch(`https://api.github.com/repos/${REPO_DEFAULT}/releases/tags/${encodeURIComponent(tag)}`, { headers: { Authorization: `token ${token}` } });
+      let rel = relRes.ok ? await relRes.json() : null;
+      if (!rel) {
+        const cr = await fetch(`https://api.github.com/repos/${REPO_DEFAULT}/releases`, {
+          method: 'POST',
+          headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tag_name: tag, name: `${pkg} v${ver}`, body: `Release v${ver}`, draft: false }),
+        });
+        if (!cr.ok) throw new Error('Could not create GitHub release.');
+        rel = await cr.json();
+      }
+      const upUrl = rel.upload_url.replace('{?name,label}', `?name=${encodeURIComponent(`${pkg}-v${ver}.apk`)}`);
+      const up = await fetch(upUrl, {
+        method: 'POST',
+        headers: { Authorization: `token ${token}`, 'Content-Type': 'application/vnd.android.package-archive' },
+        body: file,
+      });
+      if (!up.ok) throw new Error('APK upload failed.');
+      const asset = await up.json();
+      document.getElementById('af-url').value = asset.browser_download_url;
+      document.getElementById('af-size').value = `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      showToast('APK uploaded! Click Save App Live to publish.');
+    } catch (err) { showToast(err.message); }
+  });
+}
+
+function renderAdmReports(body) {
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">Abuse & Violation Reports</h2>
+    ${state.allReports.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No reports submitted.</p>` : state.allReports.map((r) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(reportLabel(r.reason, state.lang))} · <span class="mono">${esc(r.packageName)}</span></div>
+          <div style="font-size:0.82rem;color:var(--ink-secondary);">${esc(r.details || '(no details)')}</div>
+          <div style="font-size:0.76rem;color:var(--ink-muted);margin-top:2px;">Status: <strong>${esc(r.status)}</strong></div>
+        </div>
+        <div class="list-row-actions">
+          <button type="button" class="btn btn-outline btn-sm" data-toggle-rep="${esc(r.id)}">${r.status === 'open' ? 'Resolve' : 'Reopen'}</button>
+          <button type="button" class="btn btn-danger btn-sm" data-ban-rep="${esc(r.packageName)}">Ban App</button>
+          <button type="button" class="btn btn-danger-outline btn-sm" data-del-rep="${esc(r.id)}">Delete</button>
+        </div>
+      </div>
+    `).join('')}
+  </div>`;
+  body.querySelectorAll('[data-toggle-rep]').forEach((b) => b.addEventListener('click', async () => {
+    const r = state.allReports.find((x) => x.id === b.dataset.toggleRep);
+    await updateReportStatus(r.id, r.status === 'open' ? 'resolved' : 'open');
+    await loadWorkspace(); render();
+  }));
+  body.querySelectorAll('[data-ban-rep]').forEach((b) => b.addEventListener('click', async () => {
+    const pkg = b.dataset.banRep;
+    if (!confirm(`Ban "${pkg}" and delete from live catalog?`)) return;
+    await banPackage(pkg, 'Removed via abuse report');
+    await adminDeleteApp(pkg).catch(() => {});
+    await loadWorkspace(); render();
+  }));
+  body.querySelectorAll('[data-del-rep]').forEach((b) => b.addEventListener('click', async () => {
+    await deleteReport(b.dataset.delRep);
+    await loadWorkspace(); render();
+  }));
+}
+
+function renderAdmDevs(body) {
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">Developers</h2>
+    ${state.allDevs.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No registered developers yet.</p>` : state.allDevs.map((d) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(d.displayName)} ${d.verified ? '<span class="verified-mark">✓</span>' : ''} ${d.banned ? '<span class="status-banned">(BANNED)</span>' : ''}</div>
+          <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">@${esc(d.developerId)}</div>
+        </div>
+        <div class="list-row-actions">
+          <a class="btn btn-outline btn-sm" href="${BASE}/dev/${encodeURIComponent(d.developerId)}" target="_blank">Profile</a>
+          <button type="button" class="btn btn-outline btn-sm" data-verify-dev="${esc(d.uid)}">${d.verified ? 'Remove ✓' : 'Verify ✓'}</button>
+          <button type="button" class="btn ${d.banned ? 'btn-primary' : 'btn-danger'} btn-sm" data-ban-dev="${esc(d.uid)}">${d.banned ? 'Unban' : 'Ban'}</button>
+        </div>
+      </div>
+    `).join('')}
+  </div>`;
+  body.querySelectorAll('[data-verify-dev]').forEach((b) => b.addEventListener('click', async () => {
+    const d = state.allDevs.find((x) => x.uid === b.dataset.verifyDev);
+    await adminUpdateDeveloperFlags(d.uid, { verified: !d.verified });
+    await loadWorkspace(); render();
+  }));
+  body.querySelectorAll('[data-ban-dev]').forEach((b) => b.addEventListener('click', async () => {
+    const d = state.allDevs.find((x) => x.uid === b.dataset.banDev);
+    await adminUpdateDeveloperFlags(d.uid, { banned: !d.banned });
+    await loadWorkspace(); render();
+  }));
+}
+
+function renderAdmReviews(body) {
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">Reviews Moderation</h2>
+    ${state.allReviews.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No reviews yet.</p>` : state.allReviews.map((r) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(r.userName)} · <span class="stars">${'★'.repeat(r.rating || 0)}</span></div>
+          <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${esc(r.packageName)}</div>
+          <div style="font-size:0.86rem;margin-top:2px;">${esc(r.comment || '(star only)')}</div>
+        </div>
+        <div class="list-row-actions">
+          <button type="button" class="btn btn-danger-outline btn-sm" data-adm-del-rev="${esc(r.id)}">Delete</button>
+        </div>
+      </div>
+    `).join('')}
+  </div>`;
+  body.querySelectorAll('[data-adm-del-rev]').forEach((b) => b.addEventListener('click', async () => {
+    await deleteReview(b.dataset.admDelRev);
+    await loadWorkspace(); render();
+  }));
+}
+
+function renderAdmBans(body) {
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">Banned Package Names</h2>
+    <form id="ban-pkg-form" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+      <input class="input mono" id="bp-pkg" required placeholder="com.bad.app" style="flex:1;min-width:180px;" />
+      <input class="input" id="bp-reason" placeholder="Reason" style="flex:1;min-width:180px;" />
+      <button type="submit" class="btn btn-danger btn-sm">Ban Package</button>
+    </form>
+    ${state.bannedPkgs.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No banned packages.</p>` : state.bannedPkgs.map((b) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div class="mono" style="font-weight:700;">${esc(b.packageName)}</div>
+          <div style="font-size:0.8rem;color:var(--ink-muted);">${esc(b.reason)}</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-unban="${esc(b.packageName)}">Unban</button>
+      </div>
+    `).join('')}
+  </div>`;
+  document.getElementById('ban-pkg-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pkg = document.getElementById('bp-pkg').value.trim().toLowerCase();
+    if (!PKG_REGEX.test(pkg)) return showToast('Invalid package name.');
+    await banPackage(pkg, document.getElementById('bp-reason').value.trim() || 'Violates store guidelines');
+    await loadWorkspace(); render();
+  });
+  body.querySelectorAll('[data-unban]').forEach((b) => b.addEventListener('click', async () => {
+    await unbanPackage(b.dataset.unban);
+    await loadWorkspace(); render();
+  }));
+}
+
+function renderAdmSettings(body) {
+  const c = state.storeConfig || {};
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 12px;font-size:1.15rem;">Store Branding, OG Image & Rules</h2>
+    <form id="settings-form">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Store Name</label>
+          <input class="input" id="st-name" value="${esc(c.name || 'App Store')}" required maxlength="60" />
+        </div>
+        <div class="form-group">
+          <label>Account Name</label>
+          <input class="input" id="st-acc" value="${esc(c.accountName || 'MiniAppStoreBD')}" required maxlength="60" />
+        </div>
+        <div class="form-group">
+          <label>Tagline (English)</label>
+          <input class="input" id="st-tag-en" value="${esc(c.taglineEn || '')}" maxlength="240" />
+        </div>
+        <div class="form-group">
+          <label>Tagline (বাংলা)</label>
+          <input class="input" id="st-tag-bn" value="${esc(c.taglineBn || '')}" maxlength="240" />
+        </div>
+        <div class="form-group">
+          <label>GH Builder URL</label>
+          <input class="input" id="st-ghb" type="url" value="${esc(c.ghBuilderUrl || 'https://ghbuilder.web.app/')}" />
+        </div>
+        <div class="form-group">
+          <label>Owner WhatsApp</label>
+          <input class="input" id="st-wa" value="${esc(c.whatsapp || '8801949437370')}" />
+        </div>
+        <div class="form-group">
+          <label>Featured Package Name</label>
+          <input class="input mono" id="st-feat" value="${esc(c.featuredPkg || '')}" placeholder="com.author.app" />
+        </div>
+        <div class="form-group">
+          <label>Editor's Picks (comma-separated packages)</label>
+          <input class="input mono" id="st-editors" value="${esc((c.editorsPicks || []).join(', '))}" />
+        </div>
+        <div class="form-group full">
+          <label>Categories (comma-separated)</label>
+          <input class="input" id="st-cats" value="${esc((c.categories || ['All', 'Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games']).join(', '))}" />
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-auto" ${c.autoApproveEnabled !== false ? 'checked' : ''} /> Auto-Approve Enabled (for clean apps)</label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-maint" ${c.maintenanceMode ? 'checked' : ''} /> Maintenance Mode</label>
+        </div>
+        <div class="form-group">
+          <label>Min Review Delay (minutes)</label>
+          <input class="input" id="st-min" type="number" min="1" max="60" value="${c.minDelayMin ?? 5}" />
+        </div>
+        <div class="form-group">
+          <label>Max Review Delay (minutes)</label>
+          <input class="input" id="st-max" type="number" min="5" max="240" value="${c.maxDelayMin ?? 60}" />
+        </div>
+        <div class="form-group full">
+          <label>Blocked Keywords (auto-hold gambling/porn/scam — comma or newline separated)</label>
+          <textarea class="textarea" id="st-kw" style="min-height:80px;">${esc((c.blockedKeywords || ['gambling', 'betting', 'casino', '1xbet', 'melbet', 'mostbet', 'teen patti', 'porn', 'xxx', 'hentai', 'nsfw', 'adult video', '18+', 'জুয়া', 'বেটিং', 'ক্যাসিনো', 'পর্ন', 'অ্যাডাল্ট']).join(', '))}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>Terms & Conditions (English — one rule per line)</label>
+          <textarea class="textarea" id="st-terms-en">${esc(c.termsEn || DEFAULT_TERMS.en)}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>Terms & Conditions (বাংলা — এক লাইনে একটি নিয়ম)</label>
+          <textarea class="textarea" id="st-terms-bn">${esc(c.termsBn || DEFAULT_TERMS.bn)}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>Privacy Policy (English)</label>
+          <textarea class="textarea" id="st-priv-en">${esc(c.privacyEn || DEFAULT_PRIVACY.en)}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>Privacy Policy (বাংলা)</label>
+          <textarea class="textarea" id="st-priv-bn">${esc(c.privacyBn || DEFAULT_PRIVACY.bn)}</textarea>
+        </div>
+      </div>
+
+      <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
+        <div>
+          <label style="font-size:0.84rem;font-weight:600;display:block;margin-bottom:6px;">Store Logo (auto-compressed)</label>
+          <img id="st-logo-prev" src="${esc(state.logoAsset?.dataUrl || '/appstore/assets/logo.png')}" alt="Logo" style="width:64px;height:64px;border-radius:14px;background:#000;margin-bottom:8px;" />
+          <input type="file" class="input" id="st-logo-file" accept="image/*" />
+        </div>
+        <div>
+          <label style="font-size:0.84rem;font-weight:600;display:block;margin-bottom:6px;">Default WhatsApp / FB OG Banner (1200×630)</label>
+          <div class="og-preview" style="margin-bottom:8px;">
+            <img class="og-preview-img" id="st-og-prev" src="${esc(state.ogAsset?.dataUrl || '/appstore/assets/default-og.jpg')}" alt="OG" />
+          </div>
+          <input type="file" class="input" id="st-og-file" accept="image/*" />
+        </div>
+      </div>
+
+      <div style="margin-top:18px;">
+        <button type="submit" class="btn btn-primary">Save Settings Live</button>
+      </div>
+    </form>
+  </div>`;
+
+  document.getElementById('st-logo-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const comp = await compressImageToDataUrl(f, { maxW: 256, maxH: 256, maxBytes: 45000, quality: 0.85 });
+      await saveStoreAsset('logo', comp);
+      state.logoAsset = comp;
+      document.getElementById('st-logo-prev').src = comp.dataUrl;
+      showToast(`Logo updated (${kbLabel(comp.byteSize)})!`);
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById('st-og-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const comp = await compressCover1200x630(f, 95000);
+      await saveStoreAsset('default_og', comp);
+      state.ogAsset = comp;
+      document.getElementById('st-og-prev').src = comp.dataUrl;
+      showToast(`Default OG banner updated (${kbLabel(comp.byteSize)})!`);
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await saveStoreConfig({
+        name: document.getElementById('st-name').value.trim(),
+        accountName: document.getElementById('st-acc').value.trim(),
+        taglineEn: document.getElementById('st-tag-en').value.trim(),
+        taglineBn: document.getElementById('st-tag-bn').value.trim(),
+        ghBuilderUrl: document.getElementById('st-ghb').value.trim(),
+        whatsapp: document.getElementById('st-wa').value.trim(),
+        featuredPkg: document.getElementById('st-feat').value.trim(),
+        editorsPicks: document.getElementById('st-editors').value,
+        categories: document.getElementById('st-cats').value,
+        autoApproveEnabled: document.getElementById('st-auto').checked,
+        maintenanceMode: document.getElementById('st-maint').checked,
+        minDelayMin: document.getElementById('st-min').value,
+        maxDelayMin: document.getElementById('st-max').value,
+        blockedKeywords: document.getElementById('st-kw').value,
+        termsEn: document.getElementById('st-terms-en').value,
+        termsBn: document.getElementById('st-terms-bn').value,
+        privacyEn: document.getElementById('st-priv-en').value,
+        privacyBn: document.getElementById('st-priv-bn').value,
+      });
+      state.storeConfig = await getStoreConfig();
+      showToast('Settings saved live!');
+    } catch (err) { showToast(err.message); }
+  });
+}
+
+function bindChromeEvents() {
+  document.addEventListener('click', (e) => {
+    const langBtn = e.target.closest('[data-lang]');
+    if (langBtn) { state.lang = setLang(langBtn.dataset.lang); render(); }
+  });
+  document.getElementById('theme-toggle')?.addEventListener('click', () => {
+    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
+    syncChrome();
+  });
+}
+
+async function init() {
+  bindChromeEvents();
+  syncChrome();
+  await watchAuth(async (u) => {
+    state.user = u || null;
+    state.authReady = true;
+    state.authError = '';
+    if (state.user) {
+      await loadWorkspace();
+    } else {
+      state.isAdmin = false;
+    }
+    render();
+  });
+}
+
+init();

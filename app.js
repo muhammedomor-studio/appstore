@@ -1,46 +1,75 @@
-// App Store (MiniAppStoreBD) — Public Play Storefront, Detail, Google Login Reviews & Publish Page
-import { getLang, setLang, t, catLabel } from './i18n.js';
-import {
-  watchAuth,
-  signInWithGoogle,
-  logOut,
-  fetchReviewsForApp,
-  saveReview,
-  deleteReview,
-} from './firebase-client.js';
+// Public Play Store–style SPA for App Store (MiniAppStoreBD).
+// Zero Admin button anywhere. Live Firestore + static JSON hybrid catalog.
+// Includes: For You, Top Charts, Saved Wishlist + Update badge, App Detail with
+// 100%-completed ReadableStream download counter, QR Code share, Lightbox,
+// Reviews + Developer Reply + Helpful Votes, Report App modal, Developer Profile (/dev/:id),
+// Publish guide (/publish/), Bilingual EN/BN, Dark/Light mode, PWA service worker.
 
-const BASE_PATH = detectBasePath();
-const ROOT = document.getElementById('app-root');
+import {
+  getLang, setLang, getTheme, setTheme,
+  t, catLabel, reportLabel, REPORT_REASONS,
+  DEFAULT_TERMS, DEFAULT_PRIVACY,
+} from '/appstore/i18n.js';
+import {
+  watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
+  getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia,
+  listAllDevelopers, getDeveloperByHandle,
+  getCompletedDownloadCount, downloadApkWithTracking,
+  listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
+  submitReport,
+} from '/appstore/firebase-client.js';
+
+const SAVED_KEY = 'miniappstorebd_saved';
+const VOTED_KEY = 'miniappstorebd_voted_reviews';
+const BASE = '/appstore';
+
+const SOCIAL_LABELS = {
+  github: 'GitHub',
+  youtube: 'YouTube',
+  facebook: 'Facebook',
+  x: 'X',
+  telegram: 'Telegram',
+  instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+};
 
 const state = {
   lang: getLang(),
-  store: null,
+  theme: getTheme(),
+  store: {
+    name: 'App Store',
+    accountName: 'MiniAppStoreBD',
+    siteUrl: 'https://omor.is-a.dev/appstore',
+    ghBuilderUrl: 'https://ghbuilder.web.app/',
+    logo: 'assets/logo.png',
+    defaultOgImage: 'assets/default-og.jpg',
+    categories: ['All', 'Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games'],
+    featuredPkg: '',
+    editorsPicks: [],
+    maintenanceMode: false,
+    termsEn: DEFAULT_TERMS.en,
+    termsBn: DEFAULT_TERMS.bn,
+    privacyEn: DEFAULT_PRIVACY.en,
+    privacyBn: DEFAULT_PRIVACY.bn,
+  },
+  logoSrc: '/appstore/assets/logo.png',
+  defaultOgSrc: '/appstore/assets/default-og.jpg',
   apps: [],
-  user: null,
-  query: '',
+  appsByPkg: new Map(),
+  developersById: new Map(),
+  developersByUid: new Map(),
+  mediaCache: new Map(),
+  dlCountCache: new Map(),
+  activeTab: 'discover',
   category: 'All',
-  lightboxIndex: -1,
-  lightboxShots: [],
-  reviews: [],
-  reviewsPkg: '',
-  reviewLoading: false,
-  selectedStars: 0,
-  reviewComment: '',
+  chartSort: 'downloads',
+  search: '',
+  user: null,
+  myRating: 0,
+  lightbox: null,
 };
 
-function detectBasePath() {
-  const path = window.location.pathname;
-  if (path === '/appstore' || path.startsWith('/appstore/')) return '/appstore';
-  return '';
-}
-
-function withBase(rel) {
-  if (!rel) return '';
-  if (/^https?:\/\//i.test(rel) || rel.startsWith('data:')) return rel;
-  return `${BASE_PATH}/${rel.replace(/^\/+/, '')}`;
-}
-
-function escapeHtml(str) {
+function esc(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -49,75 +78,164 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function showToast(msg) {
-  document.getElementById('toast-msg')?.remove();
+function safeUrl(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s) || /^data:image\/(jpeg|png);base64,/i.test(s) || s.startsWith('/appstore/')) return s;
+  return '';
+}
+
+function assetUrl(rel) {
+  if (!rel) return '';
+  if (/^https?:\/\//i.test(rel) || /^data:image\//i.test(rel) || rel.startsWith('/appstore/')) return rel;
+  return `${BASE}/${rel.replace(/^\/+/, '')}`;
+}
+
+function getSavedMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function saveToWishlist(pkg, version) {
+  const map = getSavedMap();
+  if (map[pkg]) { delete map[pkg]; } else { map[pkg] = { version: version || '1.0.0', savedAt: Date.now() }; }
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(map)); } catch {}
+  return Boolean(map[pkg]);
+}
+function getVotedSet() {
+  try { return new Set(JSON.parse(localStorage.getItem(VOTED_KEY) || '[]')); } catch { return new Set(); }
+}
+function markVoted(reviewId) {
+  const set = getVotedSet();
+  set.add(reviewId);
+  try { localStorage.setItem(VOTED_KEY, JSON.stringify([...set].slice(-200))); } catch {}
+}
+
+function showToast(msg, ms = 2600) {
+  const old = document.querySelector('.toast');
+  if (old) old.remove();
   const el = document.createElement('div');
-  el.id = 'toast-msg';
   el.className = 'toast';
-  el.setAttribute('role', 'status');
   el.textContent = msg;
   document.body.appendChild(el);
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.remove(), 2600);
+  setTimeout(() => el.remove(), ms);
 }
 
-function parseRoute() {
-  let p = window.location.pathname;
-  if (BASE_PATH && p.startsWith(BASE_PATH)) p = p.slice(BASE_PATH.length);
-  p = p.replace(/\/+$/, '') || '/';
-  if (p === '/publish') return { view: 'publish' };
-  const apkMatch = p.match(/^\/apk\/([^/]+)$/i);
-  if (apkMatch) {
-    return { view: 'detail', packageName: decodeURIComponent(apkMatch[1]).toLowerCase() };
-  }
-  return { view: 'home' };
+function formatNum(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  if (num >= 1000000) return `${(num / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(Math.round(num));
 }
 
-function navigate(url) {
-  window.history.pushState({}, '', url);
-  render();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+function formatBytes(b) {
+  if (!b || b <= 0) return '0 MB';
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function appShareUrl(pkg) {
-  const base = (state.store?.siteUrl || `${window.location.origin}${BASE_PATH}`).replace(/\/+$/, '');
-  return `${base}/apk/${encodeURIComponent(pkg)}`;
+function formatDate(val) {
+  if (!val) return '';
+  let d = null;
+  if (typeof val === 'string' || typeof val === 'number') d = new Date(val);
+  else if (val?.seconds) d = new Date(val.seconds * 1000);
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
 }
 
-function renderStarsText(rating) {
-  const r = Math.round(Math.max(0, Math.min(5, Number(rating) || 0)));
+function starsStr(rating) {
+  const r = Math.max(0, Math.min(5, Math.round(Number(rating || 0))));
   return '★'.repeat(r) + '☆'.repeat(5 - r);
 }
 
-function formatDate(ts) {
-  if (!ts) return '';
-  const d = ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toISOString().slice(0, 10);
+function parseRoute() {
+  let p = location.pathname.replace(/\/+$/, '');
+  if (!p.startsWith(BASE)) return { view: 'home' };
+  const sub = p.slice(BASE.length) || '/';
+  if (sub === '/' || sub === '') return { view: 'home' };
+  if (sub === '/publish') return { view: 'publish' };
+  if (sub === '/charts') return { view: 'home', tab: 'charts' };
+  if (sub === '/saved') return { view: 'home', tab: 'saved' };
+  const apkMatch = sub.match(/^\/apk\/([^/]+)$/);
+  if (apkMatch) return { view: 'apk', packageName: decodeURIComponent(apkMatch[1]).toLowerCase() };
+  const devMatch = sub.match(/^\/dev\/([^/]+)$/);
+  if (devMatch) return { view: 'dev', developerId: decodeURIComponent(devMatch[1]).toLowerCase() };
+  return { view: 'home' };
+}
+
+function navigate(url, replace = false) {
+  if (replace) history.replaceState({}, '', url);
+  else history.pushState({}, '', url);
+  const route = parseRoute();
+  if (route.tab) state.activeTab = route.tab;
+  else if (route.view === 'home' && !route.tab && url === `${BASE}/`) state.activeTab = 'discover';
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  renderRoute();
 }
 
 function syncChrome() {
   const L = t(state.lang);
   document.documentElement.lang = state.lang;
+  document.documentElement.setAttribute('data-theme', state.theme);
+
+  const logoEl = document.getElementById('store-logo-img');
+  if (logoEl && state.logoSrc) logoEl.src = state.logoSrc;
+  const brandEl = document.getElementById('store-brand-name');
+  if (brandEl) brandEl.textContent = state.store.name || L.storeName;
+
   document.querySelectorAll('.lang-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lang === state.lang);
   });
-  const copy = document.getElementById('footer-copy');
-  if (copy) copy.textContent = L.footerRights(new Date().getFullYear());
-  const pubLink = document.getElementById('footer-publish-link');
-  if (pubLink) pubLink.textContent = L.footerPublish;
+  const themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
+    themeBtn.setAttribute('aria-label', state.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  }
 
+  const route = parseRoute();
+  const curTab = route.view === 'publish' ? 'publish' : (route.view === 'home' ? state.activeTab : '');
+  const mapLabels = {
+    discover: L.tabDiscover,
+    charts: L.tabCharts,
+    saved: L.tabSaved,
+    publish: L.tabPublish,
+  };
+  for (const key of ['discover', 'charts', 'saved', 'publish']) {
+    const desk = document.getElementById(`desk-tab-${key}`);
+    if (desk) {
+      desk.textContent = mapLabels[key];
+      desk.classList.toggle('active', curTab === key);
+    }
+    const mob = document.getElementById(`mob-tab-${key}`);
+    if (mob) {
+      const sp = mob.querySelector('span');
+      if (sp) sp.textContent = mapLabels[key];
+      mob.classList.toggle('active', curTab === key);
+    }
+  }
+
+  const copyEl = document.getElementById('footer-copy');
+  if (copyEl) copyEl.textContent = `© ${new Date().getFullYear()} ${state.store.accountName || L.accountName} · ${state.store.name || L.storeName}`;
+  const pubEl = document.getElementById('footer-publish-link');
+  if (pubEl) pubEl.textContent = L.footerPublish;
+
+  renderAuthSlot();
+}
+
+function renderAuthSlot() {
   const slot = document.getElementById('auth-slot');
   if (!slot) return;
+  const L = t(state.lang);
   if (state.user) {
-    slot.innerHTML = `
-      <button type="button" class="avatar-btn" id="hdr-signout" title="${escapeHtml(L.signOut)}">
-        ${state.user.photoURL ? `<img src="${escapeHtml(state.user.photoURL)}" alt="" referrerpolicy="no-referrer" />` : ''}
-        <span>${escapeHtml(L.signOut)}</span>
-      </button>
-    `;
+    const photo = safeUrl(state.user.photoURL);
+    const name = (state.user.displayName || 'User').split(' ')[0];
+    slot.innerHTML = `<button type="button" class="avatar-btn" id="hdr-signout" title="${esc(L.signOut)}">
+      ${photo ? `<img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" />` : ''}
+      <span>${esc(name)}</span>
+    </button>`;
     document.getElementById('hdr-signout')?.addEventListener('click', async () => {
-      await logOut();
+      await signOutUser();
       showToast(L.signOut);
     });
   } else {
@@ -125,658 +243,1111 @@ function syncChrome() {
   }
 }
 
+function setDocumentTitle(title, desc) {
+  document.title = title;
+  if (desc) {
+    const m = document.querySelector('meta[name="description"]');
+    if (m) m.setAttribute('content', desc);
+  }
+}
+
+function resolveAppIcon(app) {
+  const media = state.mediaCache.get(app.packageName);
+  const iconMedia = media?.find((m) => m.kind === 'icon');
+  if (iconMedia?.dataUrl) return iconMedia.dataUrl;
+  return assetUrl(app.iconUrl || app.icon) || state.logoSrc;
+}
+
+function resolveAppOg(app) {
+  const media = state.mediaCache.get(app.packageName);
+  const ogMedia = media?.find((m) => m.kind === 'og');
+  if (ogMedia?.dataUrl) return ogMedia.dataUrl;
+  return assetUrl(app.ogImageUrl || app.ogImage) || state.defaultOgSrc;
+}
+
+function resolveDevAvatar(dev) {
+  if (dev?.avatarDataUrl) return dev.avatarDataUrl;
+  if (dev?.photoUrl) return safeUrl(dev.photoUrl);
+  return state.logoSrc;
+}
+
+async function ensureAppMedia(pkg) {
+  if (state.mediaCache.has(pkg)) return state.mediaCache.get(pkg);
+  try {
+    const items = await listAppMedia(pkg);
+    state.mediaCache.set(pkg, items);
+    return items;
+  } catch {
+    state.mediaCache.set(pkg, []);
+    return [];
+  }
+}
+
+async function ensureDlCount(pkg, fallback = 0) {
+  if (state.dlCountCache.has(pkg)) return state.dlCountCache.get(pkg);
+  const count = await getCompletedDownloadCount(pkg);
+  const final = Math.max(count, Number(fallback || 0));
+  state.dlCountCache.set(pkg, final);
+  return final;
+}
+
+function normalizeApp(raw) {
+  const pkg = String(raw?.packageName || '').trim().toLowerCase();
+  if (!pkg) return null;
+  const dl = Number(raw.downloadCount ?? raw.downloads ?? 0);
+  const rc = Number(raw.ratingCount ?? 0);
+  const ra = Number(raw.ratingAvg ?? 0);
+  const createdSec = raw.createdAt?.seconds || (typeof raw.createdAt === 'string' ? Math.floor(new Date(raw.createdAt).getTime() / 1000) : 0);
+  const updatedSec = raw.updatedAt?.seconds || (typeof raw.updatedAt === 'string' ? Math.floor(new Date(raw.updatedAt).getTime() / 1000) : createdSec);
+  return {
+    packageName: pkg,
+    ownerId: raw.ownerId || '',
+    developerId: String(raw.developerId || '').toLowerCase(),
+    developerName: raw.developerName || raw.developer || state.store.accountName || 'MiniAppStoreBD',
+    title: raw.title || pkg,
+    shortDesc: raw.shortDesc || '',
+    fullDesc: raw.fullDesc || '',
+    category: raw.category || 'Utilities',
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    version: raw.version || '1.0.0',
+    minAndroid: raw.minAndroid || 'Android 7.0+',
+    size: raw.size || '',
+    sha256: raw.sha256 || '',
+    downloadUrl: raw.downloadUrl || raw.apkUrl || '',
+    changelog: raw.changelog || '',
+    iconUrl: raw.iconUrl || raw.icon || '',
+    ogImageUrl: raw.ogImageUrl || raw.ogImage || '',
+    screenshotUrls: Array.isArray(raw.screenshotUrls) ? raw.screenshotUrls : (Array.isArray(raw.screenshots) ? raw.screenshots : []),
+    offline: Boolean(raw.offline),
+    noAds: Boolean(raw.noAds),
+    featured: Boolean(raw.featured),
+    editorsPick: Boolean(raw.editorsPick),
+    status: raw.status || 'published',
+    downloadCount: Number.isFinite(dl) ? dl : 0,
+    ratingAvg: Number.isFinite(ra) ? ra : 0,
+    ratingCount: Number.isFinite(rc) ? rc : 0,
+    createdSec: createdSec || 0,
+    updatedSec: updatedSec || 0,
+    updatedDate: formatDate(raw.updatedAt || raw.createdAt),
+  };
+}
+
+function appScorePopular(app) {
+  return (app.downloadCount || 0) * 1.5 + (app.ratingAvg || 0) * 8 + (app.ratingCount || 0) * 4 + (app.editorsPick ? 20 : 0) + (app.featured ? 25 : 0);
+}
+
+function sortApps(list, sortKey) {
+  const arr = [...list];
+  if (sortKey === 'downloads') return arr.sort((a, b) => (b.downloadCount - a.downloadCount) || (b.ratingAvg - a.ratingAvg));
+  if (sortKey === 'rating') return arr.sort((a, b) => (b.ratingAvg - a.ratingAvg) || (b.ratingCount - a.ratingCount));
+  if (sortKey === 'reviews') return arr.sort((a, b) => (b.ratingCount - a.ratingCount) || (b.ratingAvg - a.ratingAvg));
+  if (sortKey === 'trending') return arr.sort((a, b) => appScorePopular(b) - appScorePopular(a));
+  return arr.sort((a, b) => (b.updatedSec - a.updatedSec) || (b.createdSec - a.createdSec));
+}
+
+async function loadData() {
+  // 1) Fast static JSON baseline
+  try {
+    const sRes = await fetch(`${BASE}/data/store.json`, { cache: 'no-store' });
+    if (sRes.ok) {
+      const s = await sRes.json();
+      state.store = {
+        ...state.store,
+        name: s.name || state.store.name,
+        accountName: s.accountName || state.store.accountName,
+        siteUrl: s.siteUrl || state.store.siteUrl,
+        ghBuilderUrl: s.ghBuilderUrl || state.store.ghBuilderUrl,
+        categories: Array.isArray(s.categories) && s.categories.length ? s.categories : state.store.categories,
+        logo: s.logo || state.store.logo,
+        defaultOgImage: s.defaultOgImage || state.store.defaultOgImage,
+      };
+      state.logoSrc = assetUrl(state.store.logo) || '/appstore/assets/logo.png';
+      state.defaultOgSrc = assetUrl(state.store.defaultOgImage) || '/appstore/assets/default-og.jpg';
+    }
+  } catch {}
+
+  const merged = new Map();
+  try {
+    const aRes = await fetch(`${BASE}/data/apps.json`, { cache: 'no-store' });
+    if (aRes.ok) {
+      const arr = await aRes.json();
+      if (Array.isArray(arr)) {
+        for (const r of arr) {
+          const norm = normalizeApp(r);
+          if (norm && norm.status !== 'hidden' && norm.status !== 'banned' && norm.status !== 'draft') {
+            merged.set(norm.packageName, norm);
+          }
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const dRes = await fetch(`${BASE}/data/developers.json`, { cache: 'no-store' });
+    if (dRes.ok) {
+      const devs = await dRes.json();
+      if (Array.isArray(devs)) {
+        for (const d of devs) {
+          if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
+          if (d?.uid) state.developersByUid.set(d.uid, d);
+        }
+      }
+    }
+  } catch {}
+
+  // 2) Live Firestore overlays (instant updates without rebuilding!)
+  try {
+    const [cfg, logoAsset, ogAsset, liveApps, liveDevs] = await Promise.all([
+      getStoreConfig(),
+      getStoreAsset('logo'),
+      getStoreAsset('default_og'),
+      listPublishedApps(),
+      listAllDevelopers(),
+    ]);
+    if (cfg) {
+      state.store = {
+        ...state.store,
+        name: cfg.name || state.store.name,
+        accountName: cfg.accountName || state.store.accountName,
+        taglineEn: cfg.taglineEn || '',
+        taglineBn: cfg.taglineBn || '',
+        descEn: cfg.descEn || '',
+        descBn: cfg.descBn || '',
+        ghBuilderUrl: cfg.ghBuilderUrl || state.store.ghBuilderUrl,
+        categories: Array.isArray(cfg.categories) && cfg.categories.length ? (cfg.categories[0] === 'All' ? cfg.categories : ['All', ...cfg.categories]) : state.store.categories,
+        featuredPkg: cfg.featuredPkg || '',
+        editorsPicks: Array.isArray(cfg.editorsPicks) ? cfg.editorsPicks : [],
+        maintenanceMode: Boolean(cfg.maintenanceMode),
+        termsEn: cfg.termsEn || DEFAULT_TERMS.en,
+        termsBn: cfg.termsBn || DEFAULT_TERMS.bn,
+        privacyEn: cfg.privacyEn || DEFAULT_PRIVACY.en,
+        privacyBn: cfg.privacyBn || DEFAULT_PRIVACY.bn,
+      };
+      if (cfg.logoUrl) state.logoSrc = assetUrl(cfg.logoUrl);
+      if (cfg.ogImageUrl) state.defaultOgSrc = assetUrl(cfg.ogImageUrl);
+    }
+    if (logoAsset?.dataUrl) state.logoSrc = logoAsset.dataUrl;
+    if (ogAsset?.dataUrl) state.defaultOgSrc = ogAsset.dataUrl;
+
+    for (const r of liveApps || []) {
+      const norm = normalizeApp(r);
+      if (norm && norm.status === 'published') merged.set(norm.packageName, norm);
+    }
+    for (const d of liveDevs || []) {
+      if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
+      if (d?.uid) state.developersByUid.set(d.uid, d);
+    }
+  } catch (err) {
+    console.warn('Live Firestore overlay unavailable:', err);
+  }
+
+  state.appsByPkg = merged;
+  state.apps = [...merged.values()];
+
+  // Preload icons for visible apps in background (bounded)
+  const firstBatch = state.apps.slice(0, 12);
+  Promise.all(firstBatch.map((a) => ensureAppMedia(a.packageName))).then(() => {
+    const route = parseRoute();
+    if (route.view === 'home') refreshCardIcons();
+  });
+}
+
+function refreshCardIcons() {
+  document.querySelectorAll('img[data-app-icon]').forEach((img) => {
+    const pkg = img.getAttribute('data-app-icon');
+    const app = state.appsByPkg.get(pkg);
+    if (app) {
+      const src = resolveAppIcon(app);
+      if (src && img.src !== src) img.src = src;
+    }
+  });
+}
+
+function isDevVerified(app) {
+  const dev = (app.developerId && state.developersById.get(app.developerId)) || (app.ownerId && state.developersByUid.get(app.ownerId));
+  return Boolean(dev?.verified);
+}
+
+function renderAppCard(app) {
+  const L = t(state.lang);
+  const icon = resolveAppIcon(app);
+  const verified = isDevVerified(app);
+  const ratingText = app.ratingCount > 0 ? `★ ${Number(app.ratingAvg || 0).toFixed(1)}` : '';
+  const dlText = app.downloadCount > 0 ? `${formatNum(app.downloadCount)} ${L.downloadsLabel.toLowerCase()}` : `v${app.version}`;
+  return `<article class="app-card" data-open-pkg="${esc(app.packageName)}" tabindex="0" role="button">
+    <div class="app-card-top">
+      <img class="app-icon" data-app-icon="${esc(app.packageName)}" src="${esc(icon)}" alt="${esc(app.title)}" loading="lazy" />
+      <div class="app-card-info">
+        <h3 class="app-card-title">${esc(app.title)}</h3>
+        <p class="app-card-dev">${esc(app.developerName)} ${verified ? '<span class="verified-mark" title="Verified">✓</span>' : ''}</p>
+      </div>
+    </div>
+    <p class="app-card-desc">${esc(app.shortDesc)}</p>
+    <div class="app-card-meta">
+      <span>${esc([ratingText, dlText, catLabel(app.category, state.lang)].filter(Boolean).join(' · '))}</span>
+      <span class="app-card-cta">${esc(L.details)}</span>
+    </div>
+  </article>`;
+}
+
+function bindAppCards(root) {
+  root.querySelectorAll('[data-open-pkg]').forEach((el) => {
+    const go = () => navigate(`${BASE}/apk/${encodeURIComponent(el.dataset.openPkg)}`);
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  });
+}
+
 function renderHome() {
   const L = t(state.lang);
-  const store = state.store;
-  const published = state.apps.filter((a) => a.status !== 'draft');
-  const categories = store.categories?.length
-    ? store.categories
-    : ['All', ...Array.from(new Set(published.map((a) => a.category).filter(Boolean)))];
+  const root = document.getElementById('app-root');
+  setDocumentTitle(`${state.store.name} — ${state.store.accountName}`);
 
-  const q = state.query.trim().toLowerCase();
-  const filtered = published.filter((app) => {
-    const catOk = state.category === 'All' || (app.category || '').toLowerCase() === state.category.toLowerCase();
-    if (!catOk) return false;
+  if (state.activeTab === 'charts') return renderCharts(root, L);
+  if (state.activeTab === 'saved') return renderSaved(root, L);
+
+  const cats = state.store.categories || ['All'];
+  const q = state.search.trim().toLowerCase();
+  let filtered = state.apps.filter((app) => {
+    if (state.category !== 'All' && app.category !== state.category) return false;
     if (!q) return true;
-    return (
-      (app.title || '').toLowerCase().includes(q) ||
-      (app.packageName || '').toLowerCase().includes(q) ||
-      (app.shortDesc || '').toLowerCase().includes(q) ||
-      (app.developer || '').toLowerCase().includes(q) ||
-      (app.category || '').toLowerCase().includes(q)
-    );
+    return [app.title, app.shortDesc, app.packageName, app.developerName, app.category, ...(app.tags || [])]
+      .join(' ').toLowerCase().includes(q);
   });
+  filtered = sortApps(filtered, 'newest');
 
-  const featured = !q && state.category === 'All'
-    ? published.find((a) => a.featured) || null
+  const showHeroSections = !q && state.category === 'All' && state.apps.length > 0;
+  const featuredApp = showHeroSections
+    ? (state.appsByPkg.get(state.store.featuredPkg) || state.apps.find((a) => a.featured) || state.apps[0])
     : null;
-  const listApps = featured
-    ? filtered.filter((a) => a.packageName !== featured.packageName)
-    : filtered;
+  const editorsSet = new Set((state.store.editorsPicks || []).map((p) => p.toLowerCase()));
+  const editorsList = showHeroSections
+    ? state.apps.filter((a) => a.editorsPick || editorsSet.has(a.packageName)).slice(0, 6)
+    : [];
 
-  document.title = `${L.storeName} — ${L.accountName}`;
+  const heroSub = state.lang === 'bn'
+    ? (state.store.taglineBn || L.heroSub)
+    : (state.store.taglineEn || L.heroSub);
 
-  ROOT.innerHTML = `
+  root.innerHTML = `
     <section class="store-hero">
       <div class="store-hero-row">
         <div>
-          <h1>${escapeHtml(L.heroTitle)}</h1>
-          <p>${escapeHtml(L.heroSub)}</p>
+          <h1>${esc(L.heroTitle)}</h1>
+          <p>${esc(heroSub)}</p>
         </div>
         <div class="search-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"></circle>
-            <path d="m21 21-4.3-4.3"></path>
-          </svg>
-          <input
-            id="store-search"
-            class="search-input"
-            type="search"
-            placeholder="${escapeHtml(L.searchPlaceholder)}"
-            value="${escapeHtml(state.query)}"
-            aria-label="${escapeHtml(L.searchPlaceholder)}"
-          />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" class="search-input" id="store-search" placeholder="${esc(L.searchPlaceholder)}" value="${esc(state.search)}" aria-label="${esc(L.searchPlaceholder)}" />
         </div>
       </div>
-      <div class="filter-bar" role="tablist" aria-label="Categories">
-        ${categories.map((cat) => `
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${state.category === cat ? 'true' : 'false'}"
-            class="filter-tab ${state.category === cat ? 'active' : ''}"
-            data-cat="${escapeHtml(cat)}"
-          >${escapeHtml(catLabel(cat, state.lang))}</button>
-        `).join('')}
+      <div class="filter-bar" role="tablist">
+        ${cats.map((c) => `<button type="button" role="tab" class="filter-tab ${state.category === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(catLabel(c, state.lang))}</button>`).join('')}
       </div>
     </section>
 
-    ${published.length === 0 ? `
-      <section class="empty-store">
-        <img src="${escapeHtml(withBase('assets/logo.png'))}" alt="MiniAppStoreBD" />
-        <h2>${escapeHtml(L.noAppsTitle)}</h2>
-        <p>${escapeHtml(L.noAppsDesc)}</p>
-      </section>
-    ` : `
-      ${featured ? `
-        <section class="spotlight" data-open-pkg="${escapeHtml(featured.packageName)}" tabindex="0" role="button" aria-label="${escapeHtml(featured.title)}">
-          <div>
-            <p class="spotlight-kicker">${escapeHtml(L.featured)}</p>
-            <h2>${escapeHtml(featured.title)}</h2>
-            <p>${escapeHtml(featured.shortDesc)}</p>
-            <div class="spotlight-meta">
-              ${escapeHtml(catLabel(featured.category || 'Tools', state.lang))} · v${escapeHtml(featured.version || '1.0.0')} · ${escapeHtml(featured.size || 'APK')} · ${escapeHtml(featured.minAndroid || 'Android 8.0+')}
-            </div>
-            <a class="btn btn-light" href="${escapeHtml(withBase(`apk/${featured.packageName}`))}" data-open-pkg="${escapeHtml(featured.packageName)}">
-              ${escapeHtml(featured.downloadUrl ? L.installBtn : L.details)}
-            </a>
-          </div>
-          <img class="spotlight-icon" src="${escapeHtml(withBase(featured.icon || 'assets/logo.png'))}" alt="${escapeHtml(featured.title)}" />
-        </section>
-      ` : ''}
-
-      <section>
-        <div class="section-head">
-          <h2>${state.category === 'All' ? escapeHtml(L.allApps) : escapeHtml(catLabel(state.category, state.lang))}</h2>
-          <span>${escapeHtml(L.appsCount(filtered.length))}</span>
+    ${featuredApp ? `
+      <section class="spotlight" data-open-pkg="${esc(featuredApp.packageName)}" tabindex="0" role="button">
+        <div>
+          <p class="spotlight-kicker">${esc(L.featured)}</p>
+          <h2>${esc(featuredApp.title)}</h2>
+          <p>${esc(featuredApp.shortDesc)}</p>
+          <div class="spotlight-meta">${esc([featuredApp.developerName, `v${featuredApp.version}`, featuredApp.size].filter(Boolean).join(' · '))}</div>
+          <span class="btn btn-light btn-sm">${esc(L.installBtn)}</span>
         </div>
-
-        ${(featured ? listApps : filtered).length === 0 && !featured ? `
-          <div class="empty-state">
-            <p style="margin:0 0 12px;font-weight:600;color:var(--ink)">${escapeHtml(L.noSearchTitle)}</p>
-            <button class="btn btn-outline btn-sm" id="clear-filters" type="button">${escapeHtml(L.resetSearch)}</button>
-          </div>
-        ` : `
-          <div class="app-grid">
-            ${(featured ? listApps : filtered).map((app) => `
-              <article class="app-card" data-open-pkg="${escapeHtml(app.packageName)}" tabindex="0" role="button" aria-label="${escapeHtml(app.title)}">
-                <div class="app-card-top">
-                  <img class="app-icon" src="${escapeHtml(withBase(app.icon || 'assets/logo.png'))}" alt="${escapeHtml(app.title)}" loading="lazy" />
-                  <div class="app-card-info">
-                    <h3 class="app-card-title">${escapeHtml(app.title)}</h3>
-                    <p class="app-card-dev">${escapeHtml(app.developer || L.accountName)}</p>
-                  </div>
-                </div>
-                <p class="app-card-desc">${escapeHtml(app.shortDesc)}</p>
-                <div class="app-card-meta">
-                  <span>${escapeHtml(catLabel(app.category || 'Tools', state.lang))} · v${escapeHtml(app.version || '1.0.0')} · ${escapeHtml(app.size || 'APK')}</span>
-                  <span class="app-card-cta">${escapeHtml(app.downloadUrl ? L.download : L.details)}</span>
-                </div>
-              </article>
-            `).join('')}
-          </div>
-        `}
+        <img class="spotlight-icon" data-app-icon="${esc(featuredApp.packageName)}" src="${esc(resolveAppIcon(featuredApp))}" alt="${esc(featuredApp.title)}" />
       </section>
-    `}
+    ` : ''}
+
+    ${editorsList.length ? `
+      <section style="margin-bottom:24px;">
+        <div class="section-head">
+          <h2>${esc(L.editorsPick)}</h2>
+          <span>${esc(L.appsCount(editorsList.length))}</span>
+        </div>
+        <div class="app-grid">${editorsList.map(renderAppCard).join('')}</div>
+      </section>
+    ` : ''}
+
+    <section>
+      <div class="section-head">
+        <h2>${esc(state.category === 'All' ? L.allApps : catLabel(state.category, state.lang))}</h2>
+        <span>${esc(L.appsCount(filtered.length))}</span>
+      </div>
+      ${state.apps.length === 0 ? `
+        <div class="empty-store">
+          <img src="${esc(state.logoSrc)}" alt="${esc(state.store.name)}" />
+          <h3 style="margin:0 0 6px;">${esc(L.noAppsTitle)}</h3>
+          <p style="margin:0;color:var(--ink-muted);max-width:44ch;margin-inline:auto;">${esc(L.noAppsDesc)}</p>
+        </div>
+      ` : filtered.length === 0 ? `
+        <div class="empty-state">
+          <p style="margin:0 0 12px;font-weight:600;">${esc(L.noSearchTitle)}</p>
+          <button type="button" class="btn btn-outline btn-sm" id="reset-search-btn">${esc(L.resetSearch)}</button>
+        </div>
+      ` : `<div class="app-grid">${filtered.map(renderAppCard).join('')}</div>`}
+    </section>
   `;
 
-  const searchEl = document.getElementById('store-search');
-  if (searchEl) {
-    searchEl.addEventListener('input', (e) => {
-      state.query = e.target.value;
-      const pos = e.target.selectionStart;
-      renderHome();
-      const next = document.getElementById('store-search');
-      if (next) {
-        next.focus();
-        try { next.setSelectionRange(pos, pos); } catch {}
-      }
-    });
-  }
-
-  ROOT.querySelectorAll('[data-cat]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.category = btn.dataset.cat;
-      renderHome();
-    });
+  const searchInput = document.getElementById('store-search');
+  searchInput?.addEventListener('input', () => {
+    state.search = searchInput.value;
+    const pos = searchInput.selectionStart;
+    renderHome();
+    const next = document.getElementById('store-search');
+    if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
   });
-
-  ROOT.querySelectorAll('[data-open-pkg]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      navigate(withBase(`apk/${el.dataset.openPkg}`));
-    });
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        navigate(withBase(`apk/${el.dataset.openPkg}`));
-      }
-    });
+  root.querySelectorAll('[data-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.category = btn.dataset.cat; renderHome(); });
   });
-
-  document.getElementById('clear-filters')?.addEventListener('click', () => {
-    state.query = '';
+  document.getElementById('reset-search-btn')?.addEventListener('click', () => {
+    state.search = '';
     state.category = 'All';
     renderHome();
   });
+  bindAppCards(root);
 }
 
-function renderReviewsSectionHtml(pkg) {
-  const L = t(state.lang);
-  const reviews = state.reviewsPkg === pkg ? state.reviews : [];
-  const count = reviews.length;
-  const avg = count ? (reviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0) / count) : 0;
-  const myReview = state.user ? reviews.find((r) => r.userId === state.user.uid) : null;
+function renderCharts(root, L) {
+  const cats = state.store.categories || ['All'];
+  const sortOptions = [
+    { key: 'downloads', label: L.sortMostDl },
+    { key: 'rating', label: L.sortTopRated },
+    { key: 'reviews', label: L.sortMostReviewed },
+    { key: 'trending', label: L.sortTrending },
+    { key: 'newest', label: L.sortNewest },
+  ];
+  const list = sortApps(
+    state.apps.filter((a) => state.category === 'All' || a.category === state.category),
+    state.chartSort
+  );
 
-  return `
-    <section class="detail-card" id="reviews-section">
-      <div class="section-head">
-        <h2>${escapeHtml(L.reviewsTitle)}</h2>
-        <span>${escapeHtml(L.reviewCount(count))}</span>
+  root.innerHTML = `
+    <section class="store-hero" style="margin-bottom:16px;">
+      <h1>${esc(L.tabCharts)}</h1>
+      <div class="filter-bar" role="tablist">
+        ${cats.map((c) => `<button type="button" role="tab" class="filter-tab ${state.category === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(catLabel(c, state.lang))}</button>`).join('')}
       </div>
-
-      ${count > 0 ? `
-        <div class="rating-summary">
-          <div class="rating-big">${avg.toFixed(1)}</div>
-          <div>
-            <div class="stars" aria-label="${avg.toFixed(1)} out of 5">${renderStarsText(avg)}</div>
-            <div style="font-size:0.82rem;color:var(--ink-muted)">${escapeHtml(L.reviewCount(count))}</div>
-          </div>
-        </div>
-      ` : ''}
-
-      <div style="margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--surface-muted)">
-        ${state.user ? `
-          <form id="review-form">
-            <label style="font-size:0.86rem;font-weight:600;color:var(--ink)">${escapeHtml(L.yourRating)}</label>
-            <div class="star-picker" role="radiogroup" aria-label="${escapeHtml(L.yourRating)}">
-              ${[1, 2, 3, 4, 5].map((n) => `
-                <button type="button" class="star-btn ${n <= state.selectedStars ? 'filled' : ''}" data-star="${n}" aria-label="${n} stars">★</button>
-              `).join('')}
-            </div>
-            <textarea id="review-comment" class="textarea" style="min-height:84px;margin-bottom:10px" maxlength="1000" placeholder="${escapeHtml(L.reviewPlaceholder)}">${escapeHtml(state.reviewComment)}</textarea>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-              <button class="btn btn-primary btn-sm" type="submit" id="btn-save-review">${escapeHtml(myReview ? L.updateReview : L.submitReview)}</button>
-              ${myReview ? `<button class="btn btn-danger-outline btn-sm" type="button" id="btn-del-review">${escapeHtml(L.deleteReview)}</button>` : ''}
-            </div>
-          </form>
-        ` : `
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
-            <span style="font-size:0.9rem;color:var(--ink-secondary)">${escapeHtml(L.reviewSignInNote)}</span>
-            <button class="btn btn-outline btn-sm" type="button" id="btn-review-google">
-              ${escapeHtml(L.signInGoogle)}
-            </button>
-          </div>
-        `}
-      </div>
-
-      ${state.reviewLoading ? `
-        <div class="form-hint">Loading reviews...</div>
-      ` : count === 0 ? `
-        <div style="font-size:0.9rem;color:var(--ink-muted)">${escapeHtml(L.reviewsEmpty)}</div>
-      ` : reviews.map((r) => `
-        <div class="review-item">
-          <div class="review-head">
-            ${r.userPhoto
-              ? `<img class="review-avatar" src="${escapeHtml(r.userPhoto)}" alt="" referrerpolicy="no-referrer" />`
-              : `<div class="review-avatar"></div>`}
-            <div style="min-width:0;flex:1">
-              <div style="font-size:0.9rem;font-weight:600;color:var(--ink)">${escapeHtml(r.userName || 'User')}</div>
-              <div style="font-size:0.78rem;color:var(--ink-muted)">
-                <span class="stars" style="font-size:0.84rem">${renderStarsText(r.rating)}</span>
-                · ${escapeHtml(formatDate(r.updatedAt || r.createdAt))}
-              </div>
-            </div>
-          </div>
-          ${r.comment ? `<p class="prose-block" style="font-size:0.9rem">${escapeHtml(r.comment)}</p>` : ''}
-        </div>
-      `).join('')}
     </section>
+    <div class="sort-pills">
+      ${sortOptions.map((o) => `<button type="button" class="sort-btn ${state.chartSort === o.key ? 'active' : ''}" data-sort="${o.key}">${esc(o.label)}</button>`).join('')}
+    </div>
+    ${list.length === 0 ? `
+      <div class="empty-store">
+        <img src="${esc(state.logoSrc)}" alt="${esc(state.store.name)}" />
+        <h3 style="margin:0 0 6px;">${esc(L.noAppsTitle)}</h3>
+        <p style="margin:0;color:var(--ink-muted);">${esc(L.noAppsDesc)}</p>
+      </div>
+    ` : `
+      <div class="chart-list">
+        ${list.map((app, i) => `
+          <div class="chart-row" data-open-pkg="${esc(app.packageName)}" tabindex="0" role="button">
+            <div class="chart-rank ${i < 3 ? 'top' : ''}">#${i + 1}</div>
+            <img class="chart-icon" data-app-icon="${esc(app.packageName)}" src="${esc(resolveAppIcon(app))}" alt="${esc(app.title)}" loading="lazy" />
+            <div class="chart-info">
+              <div class="chart-title">${esc(app.title)}</div>
+              <div class="chart-sub">${esc([
+                app.developerName,
+                catLabel(app.category, state.lang),
+                app.ratingCount > 0 ? `★ ${Number(app.ratingAvg || 0).toFixed(1)} (${app.ratingCount})` : '',
+                app.downloadCount > 0 ? `${formatNum(app.downloadCount)} ${L.downloadsLabel.toLowerCase()}` : '',
+              ].filter(Boolean).join(' · '))}</div>
+            </div>
+            <span class="app-card-cta">${esc(L.details)}</span>
+          </div>
+        `).join('')}
+      </div>
+    `}
   `;
+  root.querySelectorAll('[data-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.category = btn.dataset.cat; renderHome(); });
+  });
+  root.querySelectorAll('[data-sort]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.chartSort = btn.dataset.sort; renderHome(); });
+  });
+  bindAppCards(root);
 }
 
-async function loadReviewsAndBind(pkg) {
-  state.reviewLoading = true;
-  state.reviewsPkg = pkg;
-  try {
-    const list = await fetchReviewsForApp(pkg);
-    state.reviews = list;
-    const mine = state.user ? list.find((r) => r.userId === state.user.uid) : null;
-    if (mine) {
-      state.selectedStars = Number(mine.rating) || 0;
-      state.reviewComment = mine.comment || '';
-    } else {
-      state.selectedStars = 0;
-      state.reviewComment = '';
-    }
-  } catch {
-    state.reviews = [];
-  } finally {
-    state.reviewLoading = false;
-    const container = document.getElementById('reviews-section');
-    if (container && state.reviewsPkg === pkg) {
-      const tmp = document.createElement('div');
-      tmp.innerHTML = renderReviewsSectionHtml(pkg);
-      container.replaceWith(tmp.firstElementChild);
-      bindReviewEvents(pkg);
+function renderSaved(root, L) {
+  const saved = getSavedMap();
+  const pkgs = Object.keys(saved);
+  const apps = pkgs.map((p) => state.appsByPkg.get(p)).filter(Boolean);
+  root.innerHTML = `
+    <section class="store-hero" style="margin-bottom:16px;">
+      <h1>${esc(L.tabSaved)}</h1>
+      <p>${esc(L.appsCount(apps.length))}</p>
+    </section>
+    ${apps.length === 0 ? `
+      <div class="empty-state">
+        <h3 style="margin:0 0 6px;">${esc(L.noSavedTitle)}</h3>
+        <p style="margin:0;color:var(--ink-muted);">${esc(L.noSavedDesc)}</p>
+      </div>
+    ` : `
+      <div class="app-grid">
+        ${apps.map((app) => {
+          const hasUpdate = saved[app.packageName]?.version && saved[app.packageName].version !== app.version;
+          return `<div>
+            ${hasUpdate ? `<div class="notice notice-ok" style="margin-bottom:6px;padding:6px 10px;font-size:0.78rem;">${esc(L.updateAvail)} (v${esc(saved[app.packageName].version)} → v${esc(app.version)})</div>` : ''}
+            ${renderAppCard(app)}
+          </div>`;
+        }).join('')}
+      </div>
+    `}
+  `;
+  bindAppCards(root);
+}
+
+async function renderAppDetail(pkg) {
+  const L = t(state.lang);
+  const root = document.getElementById('app-root');
+  let app = state.appsByPkg.get(pkg);
+  if (!app) {
+    root.innerHTML = `<div class="empty-state">Loading app...</div>`;
+    const remote = await getAppDoc(pkg);
+    if (remote && remote.status === 'published') {
+      app = normalizeApp(remote);
+      state.appsByPkg.set(pkg, app);
     }
   }
-}
-
-function bindReviewEvents(pkg) {
-  const L = t(state.lang);
-  document.getElementById('btn-review-google')?.addEventListener('click', async () => {
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.querySelectorAll('#reviews-section [data-star]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.selectedStars = Number(btn.dataset.star);
-      document.querySelectorAll('#reviews-section [data-star]').forEach((b) => {
-        b.classList.toggle('filled', Number(b.dataset.star) <= state.selectedStars);
-      });
-    });
-  });
-
-  document.getElementById('review-comment')?.addEventListener('input', (e) => {
-    state.reviewComment = e.target.value;
-  });
-
-  document.getElementById('review-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.selectedStars < 1 || state.selectedStars > 5) {
-      showToast(L.reviewPickStar);
-      return;
-    }
-    const btn = document.getElementById('btn-save-review');
-    if (btn) btn.disabled = true;
-    try {
-      await saveReview({
-        packageName: pkg,
-        rating: state.selectedStars,
-        comment: state.reviewComment,
-      });
-      showToast(L.reviewSaved);
-      await loadReviewsAndBind(pkg);
-    } catch (err) {
-      showToast(`Error: ${err.message}`);
-      if (btn) btn.disabled = false;
-    }
-  });
-
-  document.getElementById('btn-del-review')?.addEventListener('click', async () => {
-    try {
-      await deleteReview(pkg);
-      state.selectedStars = 0;
-      state.reviewComment = '';
-      showToast(L.reviewDeleted);
-      await loadReviewsAndBind(pkg);
-    } catch (err) {
-      showToast(`Error: ${err.message}`);
-    }
-  });
-}
-
-function renderDetail(pkg) {
-  const L = t(state.lang);
-  const app = state.apps.find((a) => (a.packageName || '').toLowerCase() === pkg.toLowerCase());
-
   if (!app) {
-    document.title = `${L.storeName} — ${L.accountName}`;
-    ROOT.innerHTML = `
-      <a class="back-link" href="${withBase('')}" data-back="home">← ${escapeHtml(L.backToStore)}</a>
-      <div class="empty-state">
-        <h1 style="margin:0 0 8px;font-size:1.35rem;color:var(--ink)">${escapeHtml(L.noSearchTitle)}</h1>
-        <p style="margin:0 0 18px"><code class="mono">${escapeHtml(pkg)}</code></p>
-        <a class="btn btn-primary" href="${withBase('')}" data-back="home">${escapeHtml(L.backToStore)}</a>
-      </div>
-    `;
-    ROOT.querySelectorAll('[data-back="home"]').forEach((el) => {
-      el.addEventListener('click', (e) => { e.preventDefault(); navigate(withBase('')); });
-    });
+    root.innerHTML = `<div class="empty-state">
+      <h2>App not found</h2>
+      <p class="mono">${esc(pkg)}</p>
+      <a class="btn btn-primary btn-sm" href="${BASE}/" data-nav="${BASE}/">${esc(L.backToStore)}</a>
+    </div>`;
     return;
   }
 
-  const shareUrl = appShareUrl(app.packageName);
-  const shareText = `${app.title} — ${app.shortDesc}\n${shareUrl}`;
-  const shots = Array.isArray(app.screenshots) ? app.screenshots.filter(Boolean) : [];
-  const releases = Array.isArray(app.releases) ? app.releases : [];
+  setDocumentTitle(`${app.title} APK v${app.version} — ${state.store.name}`, app.shortDesc);
+  const [media, dlCount, reviews] = await Promise.all([
+    ensureAppMedia(app.packageName),
+    ensureDlCount(app.packageName, app.downloadCount),
+    listReviews(app.packageName),
+  ]);
+  app.downloadCount = Math.max(app.downloadCount, dlCount);
 
-  document.title = `${app.title} APK v${app.version || '1.0.0'} — ${L.storeName}`;
+  const icon = resolveAppIcon(app);
+  const ogImg = resolveAppOg(app);
+  const shots = [
+    ...media.filter((m) => m.kind === 'screenshot').map((m) => m.dataUrl),
+    ...(app.screenshotUrls || []).map(assetUrl).filter(Boolean),
+  ];
 
-  ROOT.innerHTML = `
-    <a class="back-link" href="${withBase('')}" data-back="home">← ${escapeHtml(L.backToStore)}</a>
+  const shareUrl = `${(state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '')}/apk/${encodeURIComponent(app.packageName)}`;
+  const shareText = `${app.title} (v${app.version}) — ${app.shortDesc}`;
+  const waHref = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${shareUrl}`)}`;
+  const fbHref = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+
+  const savedMap = getSavedMap();
+  const isSaved = Boolean(savedMap[app.packageName]);
+  const savedOldVer = savedMap[app.packageName]?.version;
+  const hasUpdate = isSaved && savedOldVer && savedOldVer !== app.version;
+  const verified = isDevVerified(app);
+
+  const avgRating = reviews.length ? (reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviews.length) : 0;
+  const moreByDev = state.apps.filter((a) => a.packageName !== app.packageName && ((app.developerId && a.developerId === app.developerId) || (app.ownerId && a.ownerId === app.ownerId))).slice(0, 3);
+  const similar = state.apps.filter((a) => a.packageName !== app.packageName && a.category === app.category && !moreByDev.some((m) => m.packageName === a.packageName)).slice(0, 3);
+
+  const devHref = app.developerId ? `${BASE}/dev/${encodeURIComponent(app.developerId)}` : '';
+  const hasApk = Boolean(safeUrl(app.downloadUrl));
+
+  root.innerHTML = `
+    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    ${hasUpdate ? `<div class="notice notice-ok" style="margin-bottom:12px;">${esc(L.updateAvail)} (${esc(savedOldVer)} → v${esc(app.version)})</div>` : ''}
 
     <article class="detail-card">
       <div class="detail-header">
-        <img class="detail-icon" src="${escapeHtml(withBase(app.icon || 'assets/logo.png'))}" alt="${escapeHtml(app.title)}" />
-        <div class="detail-title-block">
-          <h1>${escapeHtml(app.title)}</h1>
-          <p class="detail-dev">${escapeHtml(app.developer || L.accountName)}</p>
-          <p class="detail-pkg">${escapeHtml(app.packageName)}</p>
+        <img class="detail-icon" src="${esc(icon)}" alt="${esc(app.title)}" />
+        <div class="detail-title-block" style="flex:1;">
+          <h1>${esc(app.title)}</h1>
+          ${devHref
+            ? `<a class="detail-dev" href="${devHref}" data-nav="${devHref}">${esc(app.developerName)} ${verified ? '<span class="verified-mark" title="Verified">✓</span>' : ''}</a>`
+            : `<span class="detail-dev">${esc(app.developerName)}</span>`}
+          <p class="detail-pkg">${esc(app.packageName)}</p>
         </div>
       </div>
 
       <div class="detail-stats">
         <div class="stat-cell">
-          <span class="stat-val">v${escapeHtml(app.version || '1.0.0')}</span>
-          <span class="stat-lbl">${escapeHtml(L.versionLabel)}</span>
+          <span class="stat-val">${reviews.length ? `★ ${avgRating.toFixed(1)}` : '—'}</span>
+          <span class="stat-lbl">${esc(L.reviewCount(reviews.length))}</span>
         </div>
         <div class="stat-cell">
-          <span class="stat-val">${escapeHtml(app.size || 'APK')}</span>
-          <span class="stat-lbl">${escapeHtml(L.sizeLabel)}</span>
+          <span class="stat-val" id="live-dl-count">${esc(formatNum(dlCount))}</span>
+          <span class="stat-lbl">${esc(L.downloadsLabel)}</span>
         </div>
         <div class="stat-cell">
-          <span class="stat-val">${escapeHtml(app.minAndroid || 'Android 8.0+')}</span>
-          <span class="stat-lbl">${escapeHtml(L.requiresLabel)}</span>
+          <span class="stat-val">v${esc(app.version)}</span>
+          <span class="stat-lbl">${esc(L.versionLabel)}</span>
         </div>
         <div class="stat-cell">
-          <span class="stat-val">${escapeHtml(catLabel(app.category || 'Tools', state.lang))}</span>
-          <span class="stat-lbl">${escapeHtml(L.categoryLabel)}</span>
+          <span class="stat-val">${esc(app.size || 'APK')}</span>
+          <span class="stat-lbl">${esc(L.sizeLabel)}</span>
         </div>
       </div>
 
       <div class="detail-actions">
-        ${app.downloadUrl ? `
-          <a class="btn btn-primary" href="${escapeHtml(app.downloadUrl)}" target="_blank" rel="noopener">
-            ${escapeHtml(L.installBtn)} (${escapeHtml(app.size || 'APK')})
-          </a>
-        ` : `
-          <button class="btn btn-outline" type="button" disabled>${escapeHtml(L.comingSoonBtn)}</button>
-        `}
-        <button class="btn btn-outline" id="btn-share" type="button">${escapeHtml(L.shareApp)}</button>
-        <button class="btn btn-outline" id="btn-copy-link" type="button">${escapeHtml(L.copyLink)}</button>
+        ${hasApk
+          ? `<button type="button" class="btn btn-primary" id="install-apk-btn">${esc(L.installBtn)}</button>`
+          : `<button type="button" class="btn btn-outline" disabled>${esc(L.comingSoonBtn)}</button>`}
+        <button type="button" class="btn btn-outline" id="wishlist-btn">${isSaved ? `✓ ${esc(L.savedBtn)}` : `+ ${esc(L.saveBtn)}`}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="report-app-btn">${esc(L.reportApp)}</button>
       </div>
+      <div id="dl-progress-slot"></div>
 
       <div class="share-row">
-        <span>${escapeHtml(L.shareOn)}:</span>
-        <a class="btn btn-wa btn-sm" href="https://wa.me/?text=${encodeURIComponent(shareText)}" target="_blank" rel="noopener">WhatsApp</a>
-        <a class="btn btn-fb btn-sm" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}" target="_blank" rel="noopener">Facebook</a>
-        <span style="margin-left:auto" class="mono">${escapeHtml(app.updatedAt || '')}</span>
+        <span>${esc(L.shareOn)}:</span>
+        <a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">WhatsApp</a>
+        <a class="btn btn-fb btn-sm" href="${esc(fbHref)}" target="_blank" rel="noopener">Facebook</a>
+        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn">${esc(L.copyLink)}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="qr-btn">${esc(L.qrBtn)}</button>
       </div>
     </article>
 
-    ${shots.length > 0 ? `
-      <section class="detail-card">
+    ${shots.length ? `
+      <section class="panel">
         <div class="section-head">
-          <h2>${escapeHtml(L.screenshots)}</h2>
-          <span>${shots.length} · ${escapeHtml(L.tapZoom)}</span>
+          <h2>${esc(L.screenshots)}</h2>
+          <span>${esc(L.tapZoom)}</span>
         </div>
         <div class="shots-strip">
-          ${shots.map((src, idx) => `
-            <img class="shot-thumb" src="${escapeHtml(withBase(src))}" alt="${escapeHtml(app.title)} screenshot ${idx + 1}" data-shot-idx="${idx}" loading="lazy" />
-          `).join('')}
+          ${shots.map((src, idx) => `<img class="shot-thumb" src="${esc(src)}" alt="Screenshot ${idx + 1}" data-shot-idx="${idx}" loading="lazy" />`).join('')}
         </div>
       </section>
     ` : ''}
 
     <div class="detail-grid">
       <div>
-        <section class="detail-card">
-          <div class="section-head"><h2>${escapeHtml(L.aboutApp)}</h2></div>
-          <p class="prose-block">${escapeHtml(app.fullDesc || app.shortDesc)}</p>
+        <section class="panel">
+          <h2 style="margin:0 0 10px;font-size:1.1rem;">${esc(L.aboutApp)}</h2>
+          <p class="prose-block">${esc(app.fullDesc || app.shortDesc)}</p>
         </section>
 
         ${app.changelog ? `
-          <section class="detail-card">
-            <div class="section-head">
-              <h2>${escapeHtml(L.whatsNew)}</h2>
-              <span>v${escapeHtml(app.version || '1.0.0')}</span>
-            </div>
-            <p class="prose-block">${escapeHtml(app.changelog)}</p>
+          <section class="panel">
+            <h2 style="margin:0 0 10px;font-size:1.1rem;">${esc(L.whatsNew)} · v${esc(app.version)}</h2>
+            <p class="prose-block">${esc(app.changelog)}</p>
           </section>
         ` : ''}
 
-        ${renderReviewsSectionHtml(app.packageName)}
-
-        ${releases.length > 1 ? `
-          <section class="detail-card">
-            <div class="section-head"><h2>${escapeHtml(L.previousReleases)}</h2></div>
-            ${releases.map((r) => `
-              <div class="release-row">
-                <div>
-                  <strong>v${escapeHtml(r.version)}</strong>
-                  <div style="font-size:0.8rem;color:var(--ink-muted)">${escapeHtml(r.date || '')} · ${escapeHtml(r.size || 'APK')}</div>
-                </div>
-                ${r.downloadUrl ? `<a class="btn btn-outline btn-sm" href="${escapeHtml(r.downloadUrl)}" target="_blank" rel="noopener">${escapeHtml(L.download)}</a>` : ''}
-              </div>
-            `).join('')}
-          </section>
-        ` : ''}
+        <section class="panel" id="reviews-panel"></section>
       </div>
 
-      <aside>
-        <section class="detail-card">
-          <div class="section-head"><h2>${escapeHtml(L.appInfo)}</h2></div>
+      <div>
+        <section class="panel">
+          <h2 style="margin:0 0 8px;font-size:1.05rem;">${esc(L.dataSafety)}</h2>
           <dl class="info-list">
-            <div class="info-row"><dt>${escapeHtml(L.packageLabel)}</dt><dd class="mono">${escapeHtml(app.packageName)}</dd></div>
-            <div class="info-row"><dt>${escapeHtml(L.versionLabel)}</dt><dd>v${escapeHtml(app.version || '1.0.0')}</dd></div>
-            <div class="info-row"><dt>${escapeHtml(L.sizeLabel)}</dt><dd>${escapeHtml(app.size || '—')}</dd></div>
-            <div class="info-row"><dt>${escapeHtml(L.requiresLabel)}</dt><dd>${escapeHtml(app.minAndroid || 'Android 8.0+')}</dd></div>
-            <div class="info-row"><dt>${escapeHtml(L.updatedLabel)}</dt><dd>${escapeHtml(app.updatedAt || '—')}</dd></div>
-            ${app.releaseTag ? `<div class="info-row"><dt>${escapeHtml(L.releaseTagLabel)}</dt><dd class="mono">${escapeHtml(app.releaseTag)}</dd></div>` : ''}
-            ${app.sha256 ? `
-              <div class="info-row">
-                <dt>SHA-256</dt>
-                <dd>
-                  <div class="mono" style="font-size:0.72rem;margin-bottom:6px">${escapeHtml(app.sha256.slice(0, 14))}…${escapeHtml(app.sha256.slice(-10))}</div>
-                  <button class="btn btn-outline btn-sm" id="btn-copy-sha" type="button">${escapeHtml(L.copySha)}</button>
-                </dd>
-              </div>
-            ` : ''}
+            <div class="info-row"><dt>${esc(L.categoryLabel)}</dt><dd>${esc(catLabel(app.category, state.lang))}</dd></div>
+            <div class="info-row"><dt>Offline</dt><dd>${app.offline ? esc(L.offlineReady) : esc(L.internetNeeded)}</dd></div>
+            <div class="info-row"><dt>Ads</dt><dd>${app.noAds ? esc(L.noAdsBadge) : 'May contain ads'}</dd></div>
           </dl>
         </section>
 
-        <section class="detail-card install-guide">
-          <details open>
-            <summary>${escapeHtml(L.installGuideTitle)}</summary>
-            <ol>${L.installSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-          </details>
+        <section class="panel">
+          <h2 style="margin:0 0 8px;font-size:1.05rem;">${esc(L.appInfo)}</h2>
+          <dl class="info-list">
+            <div class="info-row"><dt>${esc(L.packageLabel)}</dt><dd class="mono">${esc(app.packageName)}</dd></div>
+            <div class="info-row"><dt>${esc(L.versionLabel)}</dt><dd>${esc(app.version)}</dd></div>
+            <div class="info-row"><dt>${esc(L.requiresLabel)}</dt><dd>${esc(app.minAndroid)}</dd></div>
+            ${app.updatedDate ? `<div class="info-row"><dt>${esc(L.updatedLabel)}</dt><dd>${esc(app.updatedDate)}</dd></div>` : ''}
+            ${app.sha256 ? `<div class="info-row"><dt>SHA-256</dt><dd><button type="button" class="btn btn-outline btn-sm" id="copy-sha-btn">${esc(L.copySha)}</button></dd></div>` : ''}
+          </dl>
         </section>
-      </aside>
+
+        <section class="panel">
+          <h2 style="margin:0 0 8px;font-size:1.05rem;">${esc(L.installGuideTitle)}</h2>
+          <ol class="policy-list">${L.installSteps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+        </section>
+      </div>
     </div>
+
+    ${moreByDev.length ? `
+      <section style="margin-top:16px;">
+        <div class="section-head"><h2>${esc(L.moreByDev)}</h2></div>
+        <div class="app-grid">${moreByDev.map(renderAppCard).join('')}</div>
+      </section>
+    ` : ''}
+
+    ${similar.length ? `
+      <section style="margin-top:20px;">
+        <div class="section-head"><h2>${esc(L.similarApps)}</h2></div>
+        <div class="app-grid">${similar.map(renderAppCard).join('')}</div>
+      </section>
+    ` : ''}
   `;
 
-  ROOT.querySelectorAll('[data-back="home"]').forEach((el) => {
-    el.addEventListener('click', (e) => { e.preventDefault(); navigate(withBase('')); });
-  });
-
-  document.getElementById('btn-copy-link')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(shareUrl); showToast(L.linkCopied); } catch { showToast(shareUrl); }
-  });
-
-  document.getElementById('btn-share')?.addEventListener('click', async () => {
-    if (navigator.share) {
-      try { await navigator.share({ title: `${app.title} APK`, text: app.shortDesc, url: shareUrl }); return; } catch {}
+  // Bind Download with 100%-completed ReadableStream tracking
+  document.getElementById('install-apk-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const slot = document.getElementById('dl-progress-slot');
+    btn.disabled = true;
+    slot.innerHTML = `<div class="notice" style="margin-top:10px;">
+      <div id="dl-status-txt">${esc(L.downloading)}...</div>
+      <div class="progress-track"><div class="progress-fill" id="dl-fill" style="width:2%;"></div></div>
+    </div>`;
+    const res = await downloadApkWithTracking({
+      url: app.downloadUrl,
+      filename: `${app.packageName}-v${app.version}.apk`,
+      packageName: app.packageName,
+      version: app.version,
+      onProgress: ({ received, total, pct }) => {
+        const txt = document.getElementById('dl-status-txt');
+        const fill = document.getElementById('dl-fill');
+        if (txt) txt.textContent = total ? `${L.downloading}: ${pct}% (${formatBytes(received)} / ${formatBytes(total)})` : `${L.downloading}: ${formatBytes(received)}`;
+        if (fill && pct !== null) fill.style.width = `${pct}%`;
+      },
+    });
+    btn.disabled = false;
+    if (res.mode === 'tracked') {
+      slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
+      const newCount = await getCompletedDownloadCount(app.packageName);
+      state.dlCountCache.set(app.packageName, Math.max(newCount, app.downloadCount));
+      const cntEl = document.getElementById('live-dl-count');
+      if (cntEl) cntEl.textContent = formatNum(state.dlCountCache.get(app.packageName));
+    } else {
+      slot.innerHTML = `<div class="notice" style="margin-top:10px;">${esc(L.directFallback)}</div>`;
     }
+  });
+
+  // Wishlist toggle
+  document.getElementById('wishlist-btn')?.addEventListener('click', (e) => {
+    const nowSaved = saveToWishlist(app.packageName, app.version);
+    e.currentTarget.textContent = nowSaved ? `✓ ${L.savedBtn}` : `+ ${L.saveBtn}`;
+  });
+
+  // Copy link / SHA-256 / QR / Report
+  document.getElementById('copy-link-btn')?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(shareUrl); showToast(L.linkCopied); } catch { showToast(shareUrl); }
   });
-
-  document.getElementById('btn-copy-sha')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(app.sha256); showToast(L.shaCopied); } catch {}
+  document.getElementById('copy-sha-btn')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(app.sha256); showToast(L.shaCopied); } catch { showToast(app.sha256); }
   });
+  document.getElementById('qr-btn')?.addEventListener('click', () => openQrModal(app.title, shareUrl, ogImg));
+  document.getElementById('report-app-btn')?.addEventListener('click', () => openReportModal(app.packageName, app.title));
 
-  ROOT.querySelectorAll('[data-shot-idx]').forEach((img) => {
+  // Screenshots lightbox
+  root.querySelectorAll('[data-shot-idx]').forEach((img) => {
     img.addEventListener('click', () => openLightbox(shots, Number(img.dataset.shotIdx)));
   });
 
-  bindReviewEvents(app.packageName);
-  loadReviewsAndBind(app.packageName);
+  bindAppCards(root);
+  renderReviewsPanel(app, reviews);
 }
 
-function renderPublish() {
+function renderReviewsPanel(app, reviews) {
   const L = t(state.lang);
-  document.title = `${L.footerPublish} — ${L.storeName}`;
-  ROOT.innerHTML = `
-    <a class="back-link" href="${withBase('')}" data-back="home">← ${escapeHtml(L.backToStore)}</a>
+  const panel = document.getElementById('reviews-panel');
+  if (!panel) return;
+  const user = state.user;
+  const isDevOwner = user && app.ownerId && user.uid === app.ownerId;
+  const isAdmin = isAdminUser(user);
+  const mine = user ? reviews.find((r) => r.userId === user.uid) : null;
+  if (mine && !state.myRating) state.myRating = mine.rating;
+  const avg = reviews.length ? reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviews.length : 0;
+  const votedSet = getVotedSet();
 
-    <section class="publish-hero">
-      <h1>${escapeHtml(L.pubTitle)}</h1>
-      <p style="margin:0 0 20px;color:var(--ink-secondary);max-width:65ch">${escapeHtml(L.pubSub)}</p>
-      <a class="btn btn-primary" href="${withBase('developer/')}">${escapeHtml(L.pubOpenConsole)}</a>
+  panel.innerHTML = `
+    <h2 style="margin:0 0 12px;font-size:1.1rem;">${esc(L.reviewsTitle)}</h2>
+    <div class="rating-summary">
+      <div class="rating-big">${reviews.length ? avg.toFixed(1) : '—'}</div>
+      <div>
+        <div class="stars">${starsStr(avg)}</div>
+        <div style="font-size:0.8rem;color:var(--ink-muted);">${esc(L.reviewCount(reviews.length))}</div>
+      </div>
+    </div>
+
+    ${user ? `
+      <form id="review-form" style="margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--surface-muted);">
+        <div style="font-size:0.82rem;font-weight:600;">${esc(L.yourRating)}</div>
+        <div class="star-picker" id="star-picker">
+          ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${state.myRating >= n ? 'filled' : ''}" data-star="${n}" aria-label="${n} stars">★</button>`).join('')}
+        </div>
+        <textarea class="textarea" id="review-comment" maxlength="1000" placeholder="${esc(L.reviewPlaceholder)}">${esc(mine?.comment || '')}</textarea>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+          <button type="submit" class="btn btn-primary btn-sm">${esc(mine ? L.updateReview : L.submitReview)}</button>
+          ${mine ? `<button type="button" class="btn btn-danger-outline btn-sm" id="del-my-review">${esc(L.deleteReview)}</button>` : ''}
+        </div>
+      </form>
+    ` : `
+      <div class="notice" style="margin-bottom:14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <span>${esc(L.reviewSignInNote)}</span>
+        <button type="button" class="btn btn-outline btn-sm" id="review-signin-btn">${esc(L.signInGoogle)}</button>
+      </div>
+    `}
+
+    ${reviews.length === 0 ? `<p style="color:var(--ink-muted);font-size:0.88rem;margin:0;">${esc(L.reviewsEmpty)}</p>` : reviews.map((r) => {
+      const canDel = (user && r.userId === user.uid) || isAdmin;
+      const voted = votedSet.has(r.id);
+      return `<div class="review-item">
+        <div class="review-head">
+          ${safeUrl(r.userPhoto) ? `<img class="review-avatar" src="${esc(r.userPhoto)}" alt="" referrerpolicy="no-referrer" />` : `<div class="review-avatar"></div>`}
+          <div style="flex:1;">
+            <div style="font-weight:700;font-size:0.88rem;">${esc(r.userName)}</div>
+            <div style="font-size:0.76rem;color:var(--ink-muted);"><span class="stars">${starsStr(r.rating)}</span> · ${esc(formatDate(r.updatedAt || r.createdAt))}</div>
+          </div>
+        </div>
+        ${r.comment ? `<p style="margin:4px 0 8px;font-size:0.9rem;color:var(--ink-secondary);">${esc(r.comment)}</p>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-outline btn-sm" data-vote-review="${esc(r.id)}" ${voted ? 'disabled' : ''}>👍 ${esc(L.helpful)} (${Number(r.helpfulCount || 0)})</button>
+          ${isDevOwner ? `<button type="button" class="btn btn-outline btn-sm" data-reply-review="${esc(r.id)}">${esc(L.replyBtn)}</button>` : ''}
+          ${canDel ? `<button type="button" class="btn btn-danger-outline btn-sm" data-del-review="${esc(r.id)}">${esc(L.deleteReview)}</button>` : ''}
+        </div>
+        ${r.developerReply ? `<div class="dev-reply-box"><strong>${esc(L.devReplyLabel)}:</strong> ${esc(r.developerReply)}</div>` : ''}
+        <div id="reply-box-${esc(r.id)}"></div>
+      </div>`;
+    }).join('')}
+  `;
+
+  document.getElementById('review-signin-btn')?.addEventListener('click', async () => {
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      showToast(formatAuthError(err, state.lang), 4500);
+    }
+  });
+  panel.querySelectorAll('[data-star]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.myRating = Number(btn.dataset.star);
+      panel.querySelectorAll('[data-star]').forEach((b) => b.classList.toggle('filled', Number(b.dataset.star) <= state.myRating));
+    });
+  });
+  document.getElementById('review-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.myRating) return showToast(L.reviewPickStar);
+    try {
+      await saveReview({
+        packageName: app.packageName,
+        user: state.user,
+        rating: state.myRating,
+        comment: document.getElementById('review-comment').value,
+      });
+      showToast(L.reviewSaved);
+      const next = await listReviews(app.packageName);
+      renderReviewsPanel(app, next);
+    } catch (err) { showToast(err.message || 'Error'); }
+  });
+  document.getElementById('del-my-review')?.addEventListener('click', async () => {
+    if (!mine) return;
+    await deleteReview(mine.id);
+    state.myRating = 0;
+    showToast(L.reviewDeleted);
+    renderReviewsPanel(app, await listReviews(app.packageName));
+  });
+  panel.querySelectorAll('[data-del-review]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await deleteReview(btn.dataset.delReview);
+      showToast(L.reviewDeleted);
+      renderReviewsPanel(app, await listReviews(app.packageName));
+    });
+  });
+  panel.querySelectorAll('[data-vote-review]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!state.user) return showToast(L.reviewSignInNote);
+      const ok = await voteReviewHelpful(btn.dataset.voteReview, state.user);
+      if (ok) markVoted(btn.dataset.voteReview);
+      renderReviewsPanel(app, await listReviews(app.packageName));
+    });
+  });
+  panel.querySelectorAll('[data-reply-review]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.replyReview;
+      const box = document.getElementById(`reply-box-${id}`);
+      const existing = reviews.find((x) => x.id === id)?.developerReply || '';
+      if (!box) return;
+      box.innerHTML = `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+        <textarea class="textarea" id="reply-txt-${esc(id)}" style="min-height:64px;" maxlength="600">${esc(existing)}</textarea>
+        <div><button type="button" class="btn btn-primary btn-sm" id="reply-save-${esc(id)}">${esc(L.replyBtn)}</button></div>
+      </div>`;
+      document.getElementById(`reply-save-${id}`)?.addEventListener('click', async () => {
+        await replyToReview(id, document.getElementById(`reply-txt-${id}`).value);
+        renderReviewsPanel(app, await listReviews(app.packageName));
+      });
+    });
+  });
+}
+
+async function renderDeveloperProfile(devId) {
+  const L = t(state.lang);
+  const root = document.getElementById('app-root');
+  let dev = state.developersById.get(devId);
+  if (!dev) {
+    root.innerHTML = `<div class="empty-state">Loading developer profile...</div>`;
+    dev = await getDeveloperByHandle(devId);
+    if (dev) {
+      state.developersById.set(devId, dev);
+      if (dev.uid) state.developersByUid.set(dev.uid, dev);
+    }
+  }
+  if (!dev) {
+    root.innerHTML = `<div class="empty-state">
+      <h2>Developer not found</h2>
+      <p class="mono">@${esc(devId)}</p>
+      <a class="btn btn-primary btn-sm" href="${BASE}/" data-nav="${BASE}/">${esc(L.backToStore)}</a>
+    </div>`;
+    return;
+  }
+
+  const devApps = state.apps.filter((a) => a.developerId === devId || (dev.uid && a.ownerId === dev.uid));
+  const shareUrl = `${(state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '')}/dev/${encodeURIComponent(dev.developerId)}`;
+  setDocumentTitle(`${dev.displayName} (@${dev.developerId}) — ${state.store.name}`);
+  const socialLinks = dev.socialLinks || {};
+
+  root.innerHTML = `
+    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    <section class="dev-hero-card">
+      <img class="dev-avatar-lg" src="${esc(resolveDevAvatar(dev))}" alt="${esc(dev.displayName)}" />
+      <div style="flex:1;min-width:200px;">
+        <h1 style="margin:0;display:flex;align-items:center;gap:6px;font-size:clamp(1.3rem,4vw,1.8rem);">
+          ${esc(dev.displayName)}
+          ${dev.verified ? `<span class="verified-mark" title="${esc(L.verifiedDev)}">✓</span>` : ''}
+        </h1>
+        <p class="mono" style="margin:2px 0 8px;color:var(--ink-muted);">@${esc(dev.developerId)}</p>
+        ${dev.bio ? `<p style="margin:0 0 8px;color:var(--ink-secondary);max-width:60ch;">${esc(dev.bio)}</p>` : ''}
+        <div class="social-links-row">
+          ${safeUrl(dev.website) ? `<a class="btn btn-outline btn-sm" href="${esc(dev.website)}" target="_blank" rel="noopener">🌐 Website</a>` : ''}
+          ${Object.entries(socialLinks).filter(([k, v]) => SOCIAL_LABELS[k] && safeUrl(v)).map(([k, v]) => `<a class="btn btn-outline btn-sm" href="${esc(v)}" target="_blank" rel="noopener">${esc(SOCIAL_LABELS[k])}</a>`).join('')}
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;">
+        <button type="button" class="btn btn-outline btn-sm" id="copy-dev-link">${esc(L.shareProfile)}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="qr-dev-btn">${esc(L.qrBtn)}</button>
+      </div>
     </section>
 
     <section>
-      <div class="section-head"><h2>${escapeHtml(L.pubStepsTitle)}</h2></div>
-      <div class="steps-grid">
-        ${L.pubSteps.map((s) => `
-          <div class="step-card">
-            <h3>${escapeHtml(s.t)}</h3>
-            <p>${escapeHtml(s.d)}</p>
-          </div>
-        `).join('')}
+      <div class="section-head">
+        <h2>${esc(L.devAppsTitle)}</h2>
+        <span>${esc(L.appsCount(devApps.length))}</span>
       </div>
+      ${devApps.length === 0 ? `<div class="empty-state">${esc(L.devNoApps)}</div>` : `<div class="app-grid">${devApps.map(renderAppCard).join('')}</div>`}
+    </section>
+  `;
+
+  document.getElementById('copy-dev-link')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(shareUrl); showToast(L.linkCopied); } catch { showToast(shareUrl); }
+  });
+  document.getElementById('qr-dev-btn')?.addEventListener('click', () => openQrModal(dev.displayName, shareUrl, resolveDevAvatar(dev)));
+  bindAppCards(root);
+}
+
+function renderPublishPage() {
+  const L = t(state.lang);
+  const root = document.getElementById('app-root');
+  setDocumentTitle(`${L.pubTitle} — ${state.store.name}`);
+  const termsText = state.lang === 'bn' ? (state.store.termsBn || DEFAULT_TERMS.bn) : (state.store.termsEn || DEFAULT_TERMS.en);
+  const privacyText = state.lang === 'bn' ? (state.store.privacyBn || DEFAULT_PRIVACY.bn) : (state.store.privacyEn || DEFAULT_PRIVACY.en);
+  const termsLines = termsText.split('\n').map((s) => s.trim()).filter(Boolean);
+  const privacyLines = privacyText.split('\n').map((s) => s.trim()).filter(Boolean);
+
+  root.innerHTML = `
+    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    <section class="panel">
+      <h1 style="margin:0 0 8px;font-size:clamp(1.4rem,4.5vw,2rem);">${esc(L.pubTitle)}</h1>
+      <p style="margin:0 0 16px;color:var(--ink-secondary);max-width:65ch;">${esc(L.pubSub)}</p>
+      <a class="btn btn-primary" href="${BASE}/console/">${esc(L.pubOpenConsole)}</a>
     </section>
 
     <section class="ghbuilder-card">
       <div>
-        <h3>${escapeHtml(L.ghBuilderTitle)}</h3>
-        <p>${escapeHtml(L.ghBuilderDesc)}</p>
+        <h3>${esc(L.ghBuilderTitle)}</h3>
+        <p>${esc(L.ghBuilderDesc)}</p>
       </div>
-      <a class="btn btn-light" href="https://ghbuilder.web.app/" target="_blank" rel="noopener">
-        ${escapeHtml(L.ghBuilderBtn)} →
-      </a>
+      <a class="btn btn-light" href="${esc(safeUrl(state.store.ghBuilderUrl) || 'https://ghbuilder.web.app/')}" target="_blank" rel="noopener">${esc(L.ghBuilderBtn)}</a>
     </section>
 
-    <section class="detail-card">
-      <div class="section-head"><h2>${escapeHtml(L.termsTitle)}</h2></div>
-      <ul class="policy-list">
-        ${L.termsItems.map((i) => `<li>${escapeHtml(i)}</li>`).join('')}
-      </ul>
-    </section>
+    <h2 style="margin:0 0 12px;font-size:1.15rem;">${esc(L.pubStepsTitle)}</h2>
+    <div class="steps-grid">
+      ${L.pubSteps.map((s) => `<div class="step-card"><h3>${esc(s.t)}</h3><p>${esc(s.d)}</p></div>`).join('')}
+    </div>
 
-    <section class="detail-card">
-      <div class="section-head"><h2>${escapeHtml(L.privacyTitle)}</h2></div>
-      <ul class="policy-list">
-        ${L.privacyItems.map((i) => `<li>${escapeHtml(i)}</li>`).join('')}
-      </ul>
-    </section>
+    <div class="detail-grid">
+      <section class="panel">
+        <h2 style="margin:0 0 8px;font-size:1.08rem;">${esc(L.termsTitle)}</h2>
+        <ul class="policy-list">${termsLines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
+      </section>
+      <section class="panel">
+        <h2 style="margin:0 0 8px;font-size:1.08rem;">${esc(L.privacyTitle)}</h2>
+        <ul class="policy-list">${privacyLines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
+      </section>
+    </div>
   `;
+}
 
-  ROOT.querySelectorAll('[data-back="home"]').forEach((el) => {
-    el.addEventListener('click', (e) => { e.preventDefault(); navigate(withBase('')); });
+async function openQrModal(title, url, thumbSrc = '') {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `<div class="modal-box" style="text-align:center;">
+    <h3>${esc(title)}</h3>
+    <p class="mono" style="font-size:0.74rem;color:var(--ink-muted);margin:0 0 14px;">${esc(url)}</p>
+    <div id="qr-canvas-slot" style="display:flex;justify-content:center;padding:12px;background:#fff;border-radius:12px;border:1px solid var(--border);margin-bottom:12px;">
+      ${thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" style="width:160px;height:160px;object-fit:contain;" />` : 'Generating QR...'}
+    </div>
+    <div class="modal-actions" style="justify-content:center;">
+      <button type="button" class="btn btn-primary btn-sm" id="qr-copy">Copy link</button>
+      <button type="button" class="btn btn-outline btn-sm" id="qr-close">Close</button>
+    </div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector('#qr-close')?.addEventListener('click', close);
+  wrap.querySelector('#qr-copy')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(url); showToast(t(state.lang).linkCopied); } catch {}
+  });
+  try {
+    const QR = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm');
+    const dataUrl = await QR.toDataURL(url, { width: 220, margin: 1 });
+    const slot = wrap.querySelector('#qr-canvas-slot');
+    if (slot) slot.innerHTML = `<img src="${dataUrl}" alt="QR Code" style="width:200px;height:200px;" />`;
+  } catch {
+    const slot = wrap.querySelector('#qr-canvas-slot');
+    if (slot) slot.innerHTML = `<p style="font-size:0.84rem;color:#333;">${esc(url)}</p>`;
+  }
+}
+
+function openReportModal(pkg, title) {
+  const L = t(state.lang);
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `<div class="modal-box">
+    <h3>${esc(L.reportApp)}: ${esc(title)}</h3>
+    <form id="report-form">
+      <div class="form-group" style="margin-bottom:10px;">
+        <label>Reason</label>
+        <select class="select" id="rep-reason">
+          ${Object.keys(REPORT_REASONS).map((k) => `<option value="${k}">${esc(reportLabel(k, state.lang))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Details (optional)</label>
+        <textarea class="textarea" id="rep-details" maxlength="600" style="min-height:80px;"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="rep-cancel">Cancel</button>
+        <button type="submit" class="btn btn-danger btn-sm">${esc(L.reportApp)}</button>
+      </div>
+    </form>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector('#rep-cancel')?.addEventListener('click', close);
+  wrap.querySelector('#report-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await submitReport({
+        packageName: pkg,
+        reason: wrap.querySelector('#rep-reason').value,
+        details: wrap.querySelector('#rep-details').value,
+      });
+      showToast(L.reportSent);
+      close();
+    } catch (err) { showToast(err.message || 'Failed to submit report.'); }
   });
 }
 
-function openLightbox(shots, startIndex) {
-  state.lightboxShots = shots;
-  state.lightboxIndex = startIndex;
-  renderLightbox();
-}
-function closeLightbox() {
-  document.getElementById('shot-lightbox')?.remove();
-  state.lightboxIndex = -1;
-}
-function renderLightbox() {
-  document.getElementById('shot-lightbox')?.remove();
-  if (state.lightboxIndex < 0 || !state.lightboxShots.length) return;
+function openLightbox(images, startIndex = 0) {
+  if (!images.length) return;
+  let idx = startIndex;
   const el = document.createElement('div');
-  el.id = 'shot-lightbox';
   el.className = 'lightbox';
-  el.innerHTML = `
-    <button class="lightbox-btn lightbox-close" type="button" aria-label="Close">×</button>
-    ${state.lightboxShots.length > 1 ? `<button class="lightbox-btn lightbox-prev" type="button" aria-label="Previous">‹</button>` : ''}
-    <img src="${escapeHtml(withBase(state.lightboxShots[state.lightboxIndex]))}" alt="Screenshot" />
-    ${state.lightboxShots.length > 1 ? `<button class="lightbox-btn lightbox-next" type="button" aria-label="Next">›</button>` : ''}
-  `;
-  el.addEventListener('click', (e) => { if (e.target === el) closeLightbox(); });
-  el.querySelector('.lightbox-close').addEventListener('click', closeLightbox);
-  el.querySelector('.lightbox-prev')?.addEventListener('click', () => {
-    state.lightboxIndex = (state.lightboxIndex - 1 + state.lightboxShots.length) % state.lightboxShots.length;
-    renderLightbox();
-  });
-  el.querySelector('.lightbox-next')?.addEventListener('click', () => {
-    state.lightboxIndex = (state.lightboxIndex + 1) % state.lightboxShots.length;
-    renderLightbox();
-  });
+  const render = () => {
+    el.innerHTML = `
+      <button type="button" class="lightbox-btn lightbox-close" aria-label="Close">×</button>
+      ${images.length > 1 ? `<button type="button" class="lightbox-btn lightbox-prev" aria-label="Previous">‹</button>` : ''}
+      <img src="${esc(images[idx])}" alt="Screenshot ${idx + 1}" />
+      ${images.length > 1 ? `<button type="button" class="lightbox-btn lightbox-next" aria-label="Next">›</button>` : ''}
+    `;
+    el.querySelector('.lightbox-close')?.addEventListener('click', close);
+    el.querySelector('.lightbox-prev')?.addEventListener('click', () => { idx = (idx - 1 + images.length) % images.length; render(); });
+    el.querySelector('.lightbox-next')?.addEventListener('click', () => { idx = (idx + 1) % images.length; render(); });
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'ArrowLeft') { idx = (idx - 1 + images.length) % images.length; render(); }
+    if (e.key === 'ArrowRight') { idx = (idx + 1) % images.length; render(); }
+  };
+  const close = () => { document.removeEventListener('keydown', onKey); el.remove(); };
+  el.addEventListener('click', (e) => { if (e.target === el) close(); });
+  document.addEventListener('keydown', onKey);
+  render();
   document.body.appendChild(el);
 }
 
-function render() {
+function renderRoute() {
   syncChrome();
-  if (!state.store) return;
+  const L = t(state.lang);
+  if (state.store.maintenanceMode && !isAdminUser(state.user)) {
+    const root = document.getElementById('app-root');
+    root.innerHTML = `<div class="empty-store">
+      <img src="${esc(state.logoSrc)}" alt="${esc(state.store.name)}" />
+      <h2>${esc(L.maintenanceTitle)}</h2>
+      <p style="color:var(--ink-muted);max-width:44ch;margin:0 auto;">${esc(L.maintenanceDesc)}</p>
+    </div>`;
+    return;
+  }
   const route = parseRoute();
-  if (route.view === 'detail') renderDetail(route.packageName);
-  else if (route.view === 'publish') renderPublish();
-  else renderHome();
+  if (route.view === 'publish') renderPublishPage();
+  else if (route.view === 'apk') renderAppDetail(route.packageName);
+  else if (route.view === 'dev') renderDeveloperProfile(route.developerId);
+  else {
+    if (route.tab) state.activeTab = route.tab;
+    renderHome();
+  }
+}
+
+function bindGlobalEvents() {
+  document.addEventListener('click', (e) => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav) {
+      e.preventDefault();
+      navigate(nav.getAttribute('data-nav'));
+      return;
+    }
+    const tabBtn = e.target.closest('[data-tab]');
+    if (tabBtn) {
+      e.preventDefault();
+      state.activeTab = tabBtn.dataset.tab;
+      const route = parseRoute();
+      if (route.view !== 'home') navigate(`${BASE}/`);
+      else renderRoute();
+      return;
+    }
+    const langBtn = e.target.closest('[data-lang]');
+    if (langBtn) {
+      state.lang = setLang(langBtn.dataset.lang);
+      renderRoute();
+    }
+  });
+
+  document.getElementById('theme-toggle')?.addEventListener('click', () => {
+    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
+    syncChrome();
+  });
+
+  window.addEventListener('popstate', renderRoute);
 }
 
 async function init() {
-  document.querySelectorAll('.lang-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.lang = setLang(btn.dataset.lang);
-      render();
-    });
-  });
+  bindGlobalEvents();
+  syncChrome();
 
-  document.addEventListener('click', (e) => {
-    const link = e.target.closest('a[data-nav]');
-    if (!link) return;
-    e.preventDefault();
-    navigate(link.getAttribute('data-nav'));
-  });
-
-  window.addEventListener('popstate', render);
-
-  try {
-    const cb = `?v=${Date.now()}`;
-    const [storeRes, appsRes] = await Promise.all([
-      fetch(withBase(`data/store.json${cb}`)),
-      fetch(withBase(`data/apps.json${cb}`)),
-    ]);
-    if (!storeRes.ok || !appsRes.ok) throw new Error('Failed to load catalog');
-    state.store = await storeRes.json();
-    const rawApps = await appsRes.json();
-    state.apps = Array.isArray(rawApps) ? rawApps : [];
-    render();
-  } catch (err) {
-    ROOT.innerHTML = `<div class="notice notice-error">Could not load App Store catalog. Please refresh.</div>`;
-    console.error(err);
+  // Register PWA Service Worker silently
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register(`${BASE}/sw.js`).catch(() => {});
   }
 
-  watchAuth((user) => {
-    state.user = user || null;
-    syncChrome();
+  // Watch Firebase auth state for reviews & maintenance bypass
+  watchAuth((u) => {
+    state.user = u || null;
+    state.myRating = 0;
+    renderAuthSlot();
     const route = parseRoute();
-    if (route.view === 'detail' && state.apps.length > 0) {
-      loadReviewsAndBind(route.packageName);
-    }
+    if (route.view === 'apk' || state.store.maintenanceMode) renderRoute();
   }).catch(() => {});
+
+  await loadData();
+  renderRoute();
 }
 
 init();

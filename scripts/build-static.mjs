@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Zero-dependency static build & OpenGraph generator for App Store (MiniAppStoreBD).
 // Generates static HTML pages with WhatsApp & Facebook preview meta tags for
-// /index.html, /publish/index.html, and every published app at /apk/<packageName>/index.html.
+// /, /publish/, /console/, /developer/, /admin/, /apk/<packageName>/, and /dev/<developerId>/.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const PKG_REGEX = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+const DEV_ID_REGEX = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 
 function esc(str) {
   return String(str ?? '')
@@ -55,7 +56,7 @@ function validateApps(apps) {
       throw new Error(`Invalid packageName at index ${i}: "${raw?.packageName}"`);
     }
     if (seen.has(pkg)) {
-      throw new Error(`Duplicate packageName detected: "${pkg}" (used by both "${seen.get(pkg)}" and "${raw?.title}")`);
+      throw new Error(`Duplicate packageName detected: "${pkg}"`);
     }
     seen.set(pkg, raw?.title || `#${i}`);
     return { ...raw, packageName: pkg };
@@ -68,7 +69,7 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>${esc(title)}</title>
   <meta name="description" content="${esc(desc)}" />
   <meta name="robots" content="index, follow" />
@@ -87,7 +88,8 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <meta name="twitter:title" content="${esc(title)}" />
   <meta name="twitter:description" content="${esc(desc)}" />
   <meta name="twitter:image" content="${esc(ogImg)}" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#01875f" />
+  <link rel="manifest" href="/appstore/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/appstore/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/appstore/assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -100,10 +102,11 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="/appstore/" data-nav="/appstore/">
-        <img src="/appstore/assets/logo.png" alt="MiniAppStoreBD logo" width="32" height="32" />
+        <img class="brand-logo" src="/appstore/assets/logo.png" alt="App Store logo" width="34" height="34" />
         <span>${esc(store.name)}</span>
       </a>
       <div class="topbar-right">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle dark mode">🌙</button>
         <div class="lang-toggle" role="group" aria-label="Language">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
           <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
@@ -112,35 +115,35 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
       </div>
     </div>
   </header>
-
   <main>
     <div class="container" id="app-root">${bodyHtml}</div>
   </main>
-
   <footer class="footer">
     <div class="container footer-inner">
       <span id="footer-copy">© ${new Date().getFullYear()} ${esc(store.accountName || 'MiniAppStoreBD')} · ${esc(store.name)}</span>
-      <div class="footer-links">
-        <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
-      </div>
+      <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
     </div>
   </footer>
-
   <script type="module" src="/appstore/app.js"></script>
 </body>
 </html>
 `;
 }
 
-function buildSitemap(published, siteUrl) {
+function buildSitemap(published, devs, siteUrl) {
   const today = new Date().toISOString().slice(0, 10);
   const urls = [
     { loc: `${siteUrl}/`, lastmod: today, priority: '1.0' },
     { loc: `${siteUrl}/publish/`, lastmod: today, priority: '0.7' },
     ...published.map((app) => ({
       loc: `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`,
-      lastmod: app.updatedAt || today,
+      lastmod: (app.updatedAt || today).slice(0, 10),
       priority: '0.8',
+    })),
+    ...devs.map((d) => ({
+      loc: `${siteUrl}/dev/${encodeURIComponent(d.developerId)}`,
+      lastmod: today,
+      priority: '0.6',
     })),
   ];
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -154,16 +157,27 @@ function main() {
   const store = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'store.json'), 'utf8'));
   const rawApps = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'apps.json'), 'utf8'));
   const apps = validateApps(rawApps);
-  const published = apps.filter((a) => a.status !== 'draft');
+  const published = apps.filter((a) => a.status !== 'draft' && a.status !== 'hidden' && a.status !== 'banned');
+
+  let devs = [];
+  const devPath = path.join(ROOT, 'data', 'developers.json');
+  if (fs.existsSync(devPath)) {
+    const rawDevs = JSON.parse(fs.readFileSync(devPath, 'utf8'));
+    if (Array.isArray(rawDevs)) {
+      devs = rawDevs.filter((d) => d?.developerId && DEV_ID_REGEX.test(String(d.developerId).toLowerCase()));
+    }
+  }
+
   const siteUrl = (store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '');
   const defaultOg = absoluteUrl(siteUrl, store.defaultOgImage || 'assets/default-og.jpg');
 
   fs.rmSync(DIST, { recursive: true, force: true });
   fs.mkdirSync(DIST, { recursive: true });
 
-  for (const file of ['index.html', 'app.js', 'developer.js', 'admin.js', 'i18n.js', 'firebase-client.js', 'styles.css']) {
+  for (const file of ['index.html', 'app.js', 'console.js', 'i18n.js', 'firebase-client.js', 'styles.css', 'manifest.webmanifest', 'sw.js']) {
     copyFileRel(file);
   }
+  copyFileRel('console/index.html');
   copyFileRel('developer/index.html');
   copyFileRel('admin/index.html');
   copyDir(path.join(ROOT, 'assets'), path.join(DIST, 'assets'));
@@ -193,7 +207,7 @@ function main() {
     const appDir = path.join(DIST, 'apk', app.packageName);
     fs.mkdirSync(appDir, { recursive: true });
     const pageUrl = `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`;
-    const ogImg = absoluteUrl(siteUrl, app.ogImage || store.defaultOgImage || 'assets/default-og.jpg');
+    const ogImg = absoluteUrl(siteUrl, app.ogImageUrl || app.ogImage || store.defaultOgImage || 'assets/default-og.jpg');
     const title = `${app.title} APK v${app.version || '1.0.0'} — ${store.name}`;
     const desc = (app.shortDesc || '').slice(0, 180);
     const jsonLd = {
@@ -206,33 +220,46 @@ function main() {
       url: pageUrl,
       image: ogImg,
       description: desc,
-      author: { '@type': 'Person', name: app.developer || store.accountName || 'MiniAppStoreBD' },
+      author: { '@type': 'Person', name: app.developerName || app.developer || store.accountName || 'MiniAppStoreBD' },
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     };
     fs.writeFileSync(
       path.join(appDir, 'index.html'),
       ogShell({
-        title,
-        desc,
-        pageUrl,
-        ogImg,
-        store,
-        jsonLd,
+        title, desc, pageUrl, ogImg, store, jsonLd,
         bodyHtml: `<article class="detail-card"><h1>${esc(app.title)}</h1><p>${esc(desc)}</p></article>`,
       }),
       'utf8'
     );
   }
 
-  fs.writeFileSync(path.join(DIST, 'sitemap.xml'), buildSitemap(published, siteUrl), 'utf8');
+  // Static /dev/<developerId>/ pages with OG preview
+  for (const dev of devs) {
+    const devId = String(dev.developerId).toLowerCase();
+    const devDir = path.join(DIST, 'dev', devId);
+    fs.mkdirSync(devDir, { recursive: true });
+    const pageUrl = `${siteUrl}/dev/${encodeURIComponent(devId)}`;
+    const title = `${dev.displayName || devId} (@${devId}) — ${store.name}`;
+    const desc = (dev.bio || `Android apps published by ${dev.displayName || devId} on App Store.`).slice(0, 180);
+    fs.writeFileSync(
+      path.join(devDir, 'index.html'),
+      ogShell({
+        title, desc, pageUrl, ogImg: defaultOg, store,
+        bodyHtml: `<article class="dev-hero-card"><h1>${esc(dev.displayName || devId)}</h1><p>${esc(desc)}</p></article>`,
+      }),
+      'utf8'
+    );
+  }
+
+  fs.writeFileSync(path.join(DIST, 'sitemap.xml'), buildSitemap(published, devs, siteUrl), 'utf8');
   fs.writeFileSync(
     path.join(DIST, 'robots.txt'),
-    `User-agent: *\nAllow: /\nDisallow: /appstore/admin/\nDisallow: /appstore/developer/\nSitemap: ${siteUrl}/sitemap.xml\n`,
+    `User-agent: *\nAllow: /\nDisallow: /appstore/console/\nDisallow: /appstore/admin/\nDisallow: /appstore/developer/\nSitemap: ${siteUrl}/sitemap.xml\n`,
     'utf8'
   );
   fs.writeFileSync(path.join(DIST, '.nojekyll'), '', 'utf8');
 
-  console.log(`Built App Store cleanly: ${published.length} app page(s), /publish/, /developer/, /admin/.`);
+  console.log(`Built App Store cleanly: ${published.length} app page(s), ${devs.length} dev page(s), /publish/, /console/, /developer/, /admin/.`);
 }
 
 main();
