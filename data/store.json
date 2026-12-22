@@ -1,17 +1,25 @@
 {
-  "name": "Omor App Store",
-  "shortName": "Omor Apps",
-  "tagline": "Official Android APK releases by Muhammed Omor and selected independent creators.",
-  "description": "Browse and download verified Android APK apps directly with no login required. Share any app link with rich WhatsApp and Facebook previews.",
+  "name": "App Store",
+  "accountName": "MiniAppStoreBD",
+  "tagline": {
+    "en": "Clean, verified Android APK releases by MiniAppStoreBD and approved independent developers.",
+    "bn": "MiniAppStoreBD এবং অনুমোদিত স্বাধীন ডেভেলপারদের পরিচ্ছন্ন ও যাচাইকৃত অ্যান্ড্রয়েড APK।"
+  },
+  "description": {
+    "en": "Download verified Android APK apps directly from App Store (MiniAppStoreBD) with no account required. Rich WhatsApp and Facebook previews included.",
+    "bn": "কোনো লগইন ছাড়াই সরাসরি App Store (MiniAppStoreBD) থেকে যাচাইকৃত অ্যান্ড্রয়েড APK ডাউনলোড করুন।"
+  },
   "siteUrl": "https://omor.is-a.dev/appstore",
   "portfolioUrl": "https://omor.is-a.dev",
+  "ghBuilderUrl": "https://ghbuilder.web.app/",
   "repo": "muhammedomor-studio/appstore",
   "branch": "main",
-  "ownerName": "Muhammed Omor",
-  "email": "muhammedomor.dev@gmail.com",
+  "ownerName": "MiniAppStoreBD",
+  "adminEmail": "muhammedomor.dev@gmail.com",
   "whatsapp": "8801949437370",
-  "whatsappSubmissionText": "Assalamu Alaikum! I would like to list my Android app on Omor App Store (https://omor.is-a.dev/appstore).",
-  "defaultOgImage": "assets/default-og.png",
+  "logo": "assets/logo.png",
+  "favicon": "assets/favicon.png",
+  "defaultOgImage": "assets/default-og.jpg",
   "categories": [
     "All",
     "Productivity",
@@ -21,5 +29,28 @@
     "Education",
     "Islamic",
     "Games"
+  ],
+  "blockedKeywords": [
+    "gambling",
+    "betting",
+    "casino",
+    "1xbet",
+    "melbet",
+    "mostbet",
+    "teen patti",
+    "poker",
+    "slot machine",
+    "porn",
+    "xxx",
+    "hentai",
+    "nsfw",
+    "sex chat",
+    "adult video",
+    "18+",
+    "জুয়া",
+    "বেটিং",
+    "ক্যাসিনো",
+    "পর্ন",
+    "অ্যাডাল্ট"
   ]
 }

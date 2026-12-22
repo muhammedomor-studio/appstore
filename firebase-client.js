@@ -295,13 +295,14 @@ export async function saveStoreConfig(payload) {
     logoUrl: String(payload.logoUrl || '').trim().slice(0, 600),
     ogImageUrl: String(payload.ogImageUrl || '').trim().slice(0, 600),
     ghBuilderUrl: cleanOptionalUrl(payload.ghBuilderUrl, 300),
+    uploadEndpointUrl: cleanOptionalUrl(payload.uploadEndpointUrl, 300),
     whatsapp: String(payload.whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
     categories: cleanStringList(payload.categories, 24, 40),
     featuredPkg: String(payload.featuredPkg || '').trim().toLowerCase().slice(0, 120),
     editorsPicks: cleanStringList(payload.editorsPicks, 20, 120).map((s) => s.toLowerCase()),
     autoApproveEnabled: Boolean(payload.autoApproveEnabled),
     minDelayMin: clampInt(payload.minDelayMin, 1, 60, 5),
-    maxDelayMin: clampInt(payload.maxDelayMin, 5, 240, 60),
+    maxDelayMin: clampInt(payload.maxDelayMin, 5, 240, 7),
     blockedKeywords: cleanStringList(payload.blockedKeywords, 100, 60),
     maintenanceMode: Boolean(payload.maintenanceMode),
     termsEn: String(payload.termsEn || '').trim().slice(0, 4000),
@@ -411,6 +412,8 @@ export async function adminSaveApp(appData) {
     size: String(appData.size || '').trim().slice(0, 32),
     sha256: String(appData.sha256 || '').trim().slice(0, 128),
     downloadUrl: cleanOptionalUrl(appData.downloadUrl, 600),
+    releaseTag: String(appData.releaseTag || '').trim().slice(0, 160),
+    releaseId: Number.isInteger(appData.releaseId) && appData.releaseId >= 0 ? appData.releaseId : 0,
     changelog: String(appData.changelog || '').trim().slice(0, 1500),
     iconUrl: String(appData.iconUrl || '').trim().slice(0, 600),
     ogImageUrl: String(appData.ogImageUrl || '').trim().slice(0, 600),
@@ -645,10 +648,51 @@ export async function adminUpdateDeveloperFlags(uid, { verified, banned }) {
   }
 }
 
+export async function computeSha256(file) {
+  const buf = await file.arrayBuffer();
+  const hash = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function uploadApkViaRelay({ endpointUrl, file, packageName, version, onProgress }) {
+  const { auth } = await getFirebase();
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in with Google first.');
+  const idToken = await user.getIdToken();
+  const cleanUrl = cleanOptionalUrl(endpointUrl, 300);
+  if (!cleanUrl) throw new Error('Direct APK upload service is not configured yet.');
+
+  return await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', cleanUrl, true);
+    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+    xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+    xhr.setRequestHeader('X-Pkg', String(packageName).trim().toLowerCase());
+    xhr.setRequestHeader('X-Version', String(version).trim());
+    xhr.setRequestHeader('X-File-Size', String(file.size));
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)), ev.loaded, ev.total);
+      }
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300 && data.downloadUrl) {
+        resolve(data);
+      } else {
+        reject(new Error(data.error || `Upload failed (HTTP ${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error during APK upload.'));
+    xhr.send(file);
+  });
+}
+
 // ---- Submissions ----
 export async function createSubmission({
   user, profile, submissionType = 'new', packageName, title, shortDesc, fullDesc,
-  category, version, minAndroid, size, sha256, downloadUrl, changelog,
+  category, version, minAndroid, size, sha256, downloadUrl, releaseTag = '', releaseId = 0, changelog,
   iconUrl, ogImageUrl, screenshotUrls, offline, noAds, mediaItems = [], storeConfig = null,
 }) {
   const { db, auth } = await getFirebase();
@@ -675,7 +719,7 @@ export async function createSubmission({
   const matchedKw = detectBlockedKeyword([pkg, title, shortDesc, fullDesc, changelog, category], keywords);
 
   const minDelay = clampInt(storeConfig?.minDelayMin ?? 5, 1, 60, 5);
-  const maxDelay = clampInt(storeConfig?.maxDelayMin ?? 60, Math.max(5, minDelay), 240, 60);
+  const maxDelay = clampInt(storeConfig?.maxDelayMin ?? 7, Math.max(5, minDelay), 240, 7);
   const randomDelayMin = minDelay + Math.random() * (maxDelay - minDelay);
   const publishAfterMs = Math.round(Date.now() + randomDelayMin * 60 * 1000);
 
@@ -697,6 +741,9 @@ export async function createSubmission({
       size: String(size || '').trim().slice(0, 32),
       sha256: String(sha256 || '').trim().slice(0, 128),
       downloadUrl: cleanOptionalUrl(downloadUrl, 600),
+      releaseTag: String(releaseTag || '').trim().slice(0, 160),
+      releaseId: Number.isInteger(releaseId) && releaseId >= 0 ? releaseId : 0,
+      releaseDeleted: false,
       changelog: String(changelog || '').trim().slice(0, 1500),
       iconUrl: cleanOptionalUrl(iconUrl, 600),
       ogImageUrl: cleanOptionalUrl(ogImageUrl, 600),
@@ -808,6 +855,8 @@ export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
       size: sub.size || '',
       sha256: sub.sha256 || '',
       downloadUrl: sub.downloadUrl || '',
+      releaseTag: sub.releaseTag || '',
+      releaseId: Number.isInteger(sub.releaseId) ? sub.releaseId : 0,
       changelog: sub.changelog || '',
       iconUrl: sub.iconUrl || existing?.iconUrl || '',
       ogImageUrl: sub.ogImageUrl || existing?.ogImageUrl || '',

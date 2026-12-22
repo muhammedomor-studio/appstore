@@ -11,7 +11,7 @@ import {
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
-  compressImageToDataUrl, compressCover1200x630,
+  compressImageToDataUrl, compressCover1200x630, computeSha256, uploadApkViaRelay,
   getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
   listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp,
   listBannedPackages, banPackage, unbanPackage,
@@ -60,6 +60,7 @@ const state = {
   subIcon: null,
   subOg: null,
   subShots: [],
+  subApkFile: null,
   subType: 'new',
   profAvatar: undefined,
   // Admin edit app
@@ -463,8 +464,16 @@ function renderDevSubmitTab(body) {
           <textarea class="textarea" id="sf-full" maxlength="4000"></textarea>
         </div>
         <div class="form-group full">
-          <label>APK Download URL (https://...) *</label>
-          <input class="input" id="sf-url" type="url" required maxlength="600" placeholder="https://example.com/app-release.apk" />
+          <label>${bn ? 'সরাসরি APK ফাইল আপলোড করুন (.apk)' : 'Upload APK File Directly (.apk)'}</label>
+          <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" ${state.storeConfig?.uploadEndpointUrl ? '' : ''} />
+          <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.uploadEndpointUrl
+            ? (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে এবং সাবমিটের সময় সরাসরি আপলোড হবে।' : 'Size and SHA-256 fill automatically. Uploaded directly on submit — no link needed.')
+            : (bn ? 'ডাইরেক্ট আপলোড চালু না থাকলে নিচে APK ডাউনলোড লিংক দিন।' : 'If direct upload is not configured yet, provide an APK download URL below.')}</span>
+          <div id="sf-apk-progress"></div>
+        </div>
+        <div class="form-group full">
+          <label>${bn ? (state.storeConfig?.uploadEndpointUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK Download URL (https://...) *') : (state.storeConfig?.uploadEndpointUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
+          <input class="input" id="sf-url" type="url" ${state.storeConfig?.uploadEndpointUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
         </div>
         <div class="form-group">
           <label>Size (e.g. 12 MB)</label>
@@ -597,17 +606,79 @@ function renderDevSubmitTab(body) {
     renderShots();
   });
 
+  document.getElementById('sf-apk-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0] || null;
+    state.subApkFile = f;
+    const hint = document.getElementById('sf-apk-hint');
+    if (!f) return;
+    if (!/\.apk$/i.test(f.name)) {
+      state.subApkFile = null;
+      e.target.value = '';
+      return showToast(bn ? 'শুধুমাত্র .apk ফাইল সিলেক্ট করুন।' : 'Please select an .apk file.');
+    }
+    const mb = `${(f.size / (1024 * 1024)).toFixed(2)} MB`;
+    const sizeInp = document.getElementById('sf-size');
+    if (sizeInp) sizeInp.value = mb;
+    if (hint) hint.textContent = `${f.name} (${mb}) — calculating SHA-256...`;
+    try {
+      const sha = await computeSha256(f);
+      const shaInp = document.getElementById('sf-sha');
+      if (shaInp) shaInp.value = sha;
+      if (hint) hint.textContent = `Ready: ${f.name} (${mb}) · SHA-256 verified`;
+    } catch {
+      if (hint) hint.textContent = `Ready: ${f.name} (${mb})`;
+    }
+  });
+
   document.getElementById('sub-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const pkg = document.getElementById('sf-pkg').value.trim().toLowerCase();
+    const ver = document.getElementById('sf-ver').value.trim();
     if (!PKG_REGEX.test(pkg)) return showToast('Invalid package name (e.g. com.author.app).');
+
+    let downloadUrl = document.getElementById('sf-url').value.trim();
+    let releaseTag = '';
+    let releaseId = 0;
+
+    if (!state.subApkFile && !downloadUrl) {
+      return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা ডাউনলোড লিংক দিন।' : 'Please choose an .apk file or enter a download URL.');
+    }
+
     const btn = document.getElementById('sub-submit-btn');
     btn.disabled = true;
-    const mediaItems = [];
-    if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
-    if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
-    state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
+    const progSlot = document.getElementById('sf-apk-progress');
+
     try {
+      if (state.subApkFile) {
+        if (!state.storeConfig?.uploadEndpointUrl) {
+          throw new Error(bn ? 'ডাইরেক্ট APK আপলোড সার্ভিস এখনো যুক্ত করা হয়নি। আপাতত নিচে লিংক দিন।' : 'Direct APK upload endpoint is not configured yet. Please provide an APK URL.');
+        }
+        progSlot.innerHTML = `<div class="notice" style="margin-top:8px;">
+          <div id="up-txt">Uploading APK: 0%</div>
+          <div class="progress-track"><div class="progress-fill" id="up-fill" style="width:2%;"></div></div>
+        </div>`;
+        const up = await uploadApkViaRelay({
+          endpointUrl: state.storeConfig.uploadEndpointUrl,
+          file: state.subApkFile,
+          packageName: pkg,
+          version: ver,
+          onProgress: (pct, loaded, total) => {
+            const tEl = document.getElementById('up-txt');
+            const fEl = document.getElementById('up-fill');
+            if (tEl) tEl.textContent = `Uploading APK: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+            if (fEl) fEl.style.width = `${pct}%`;
+          },
+        });
+        downloadUrl = up.downloadUrl;
+        releaseTag = up.releaseTag || '';
+        releaseId = Number(up.releaseId || 0);
+      }
+
+      const mediaItems = [];
+      if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
+      if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
+      state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
+
       await createSubmission({
         user: state.user,
         profile: state.profile,
@@ -617,11 +688,13 @@ function renderDevSubmitTab(body) {
         shortDesc: document.getElementById('sf-short').value.trim(),
         fullDesc: document.getElementById('sf-full').value.trim(),
         category: document.getElementById('sf-cat').value,
-        version: document.getElementById('sf-ver').value.trim(),
+        version: ver,
         minAndroid: document.getElementById('sf-min').value.trim(),
         size: document.getElementById('sf-size').value.trim(),
         sha256: document.getElementById('sf-sha').value.trim(),
-        downloadUrl: document.getElementById('sf-url').value.trim(),
+        downloadUrl,
+        releaseTag,
+        releaseId,
         changelog: document.getElementById('sf-changelog').value.trim(),
         iconUrl: document.getElementById('sf-icon-url').value.trim(),
         ogImageUrl: document.getElementById('sf-og-url').value.trim(),
@@ -631,14 +704,14 @@ function renderDevSubmitTab(body) {
         mediaItems,
         storeConfig: state.storeConfig,
       });
-      state.subIcon = null; state.subOg = null; state.subShots = [];
+      state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
       state.mySubs = await listMySubmissions(state.user.uid);
       state.tab = 'my';
-      // Always show neutral manual review confirmation (never reveal keyword flag or auto-approve!)
       showToast(t(state.lang).underReviewNotice, 4000);
       render();
     } catch (err) {
       btn.disabled = false;
+      if (progSlot) progSlot.innerHTML = '';
       showToast(err.message || 'Submission failed.', 4500);
     }
   });
@@ -1205,6 +1278,11 @@ function renderAdmSettings(body) {
           <input class="input" id="st-ghb" type="url" value="${esc(c.ghBuilderUrl || 'https://ghbuilder.web.app/')}" />
         </div>
         <div class="form-group">
+          <label>Direct APK Upload Endpoint URL (Admin only)</label>
+          <input class="input" id="st-upload-ep" type="url" value="${esc(c.uploadEndpointUrl || '')}" placeholder="https://apk-upload.yourname.workers.dev" />
+          <span class="form-hint">Zero-storage streaming relay that sends APKs straight to draft releases.</span>
+        </div>
+        <div class="form-group">
           <label>Owner WhatsApp</label>
           <input class="input" id="st-wa" value="${esc(c.whatsapp || '8801949437370')}" />
         </div>
@@ -1232,7 +1310,7 @@ function renderAdmSettings(body) {
         </div>
         <div class="form-group">
           <label>Max Review Delay (minutes)</label>
-          <input class="input" id="st-max" type="number" min="5" max="240" value="${c.maxDelayMin ?? 60}" />
+          <input class="input" id="st-max" type="number" min="5" max="240" value="${c.maxDelayMin ?? 7}" />
         </div>
         <div class="form-group full">
           <label>Blocked Keywords (auto-hold gambling/porn/scam — comma or newline separated)</label>
@@ -1309,6 +1387,7 @@ function renderAdmSettings(body) {
         taglineEn: document.getElementById('st-tag-en').value.trim(),
         taglineBn: document.getElementById('st-tag-bn').value.trim(),
         ghBuilderUrl: document.getElementById('st-ghb').value.trim(),
+        uploadEndpointUrl: document.getElementById('st-upload-ep').value.trim(),
         whatsapp: document.getElementById('st-wa').value.trim(),
         featuredPkg: document.getElementById('st-feat').value.trim(),
         editorsPicks: document.getElementById('st-editors').value,

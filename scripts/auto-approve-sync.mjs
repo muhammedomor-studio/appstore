@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Scheduled Auto-Approve & Static OG Sync script (runs in GitHub Actions via Secret FIREBASE_SERVICE_ACCOUNT_JSON).
-// Zero browser tokens needed!
-// 1. Auto-approves clean 'pending' submissions whose hidden publishAfterMs <= now (never auto-approves 'flagged').
-// 2. Writes static data/apps.json & data/developers.json so build-static.mjs generates WhatsApp/Facebook OG HTML pages.
+// Scheduled Auto-Approve, Release Publish/Cleanup & Static OG Sync script.
+// Runs in GitHub Actions using built-in GITHUB_TOKEN + secret FIREBASE_SERVICE_ACCOUNT_JSON.
+// 1. Publishes draft GitHub Releases & approves clean 'pending' submissions after publishAfterMs (5-7 min).
+// 2. Automatically DELETES GitHub Releases + tags for any REJECTED submission (or banned package).
+// 3. Exports published apps & public developer profiles into static data/apps.json & data/developers.json.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,10 +12,65 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
+const REPO = process.env.GITHUB_REPOSITORY || 'muhammedomor-studio/appstore';
+const GH_TOKEN = process.env.GITHUB_TOKEN || '';
+
+async function ghApi(endpoint, method = 'GET', body = null) {
+  if (!GH_TOKEN) return null;
+  const res = await fetch(`https://api.github.com/repos/${REPO}${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${GH_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'MiniAppStoreBD-Sync',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (res.status === 204 || res.status === 404) return { ok: res.ok, status: res.status };
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function publishDraftRelease(releaseId, releaseTag) {
+  if (!GH_TOKEN) return;
+  let id = releaseId || null;
+  if (!id && releaseTag) {
+    // Draft releases aren't returned by /releases/tags/:tag, so scan /releases
+    const list = await ghApi('/releases?per_page=100');
+    const found = Array.isArray(list?.data) ? list.data.find((r) => r.tag_name === releaseTag) : null;
+    id = found?.id || null;
+  }
+  if (!id) return;
+  await ghApi(`/releases/${id}`, 'PATCH', { draft: false, prerelease: false });
+  console.log(`Published release ${releaseTag || id}.`);
+}
+
+async function deleteReleaseAndTag(releaseId, releaseTag) {
+  if (!GH_TOKEN) return false;
+  let id = releaseId || null;
+  if (!id && releaseTag) {
+    const list = await ghApi('/releases?per_page=100');
+    const found = Array.isArray(list?.data) ? list.data.find((r) => r.tag_name === releaseTag) : null;
+    id = found?.id || null;
+  }
+  let removed = false;
+  if (id) {
+    const delRel = await ghApi(`/releases/${id}`, 'DELETE');
+    if (delRel?.ok || delRel?.status === 404) removed = true;
+  }
+  if (releaseTag) {
+    await ghApi(`/git/refs/tags/${encodeURIComponent(releaseTag)}`, 'DELETE');
+    removed = true;
+  }
+  if (removed) console.log(`Deleted rejected release ${releaseTag || id}.`);
+  return removed;
+}
+
 async function main() {
   const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (!saRaw || !saRaw.trim()) {
-    console.log('Notice: FIREBASE_SERVICE_ACCOUNT_JSON secret not configured yet. Skipping Firestore auto-approve & sync.');
+    console.log('Notice: FIREBASE_SERVICE_ACCOUNT_JSON secret not configured yet. Skipping Firestore sync.');
     return;
   }
 
@@ -44,7 +100,7 @@ async function main() {
   const storeCfg = cfgSnap.exists ? cfgSnap.data() : {};
   const autoApprove = storeCfg.autoApproveEnabled !== false;
 
-  // 1) Auto-approve clean pending submissions past their random 5-60 min publishAfterMs
+  // 1) Auto-approve clean pending submissions past their 5-7 min publishAfterMs + publish draft release
   let approvedCount = 0;
   if (autoApprove) {
     const subsSnap = await db.collection('submissions').where('status', '==', 'pending').get();
@@ -55,9 +111,23 @@ async function main() {
       if (!pkg) continue;
 
       const bannedSnap = await db.doc(`banned_packages/${pkg}`).get();
-      if (bannedSnap.exists) continue;
+      if (bannedSnap.exists) {
+        if (sub.releaseId || sub.releaseTag) {
+          await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
+        }
+        await docSnap.ref.update({
+          status: 'rejected',
+          releaseDeleted: true,
+          adminNote: 'Package is banned',
+          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
 
-      // Copy compressed media subcollection
+      if (sub.releaseId || sub.releaseTag) {
+        await publishDraftRelease(sub.releaseId, sub.releaseTag);
+      }
+
       const mediaSnap = await db.collection(`submissions/${docSnap.id}/media`).get();
       for (const mDoc of mediaSnap.docs) {
         const m = mDoc.data();
@@ -89,6 +159,8 @@ async function main() {
         size: sub.size || '',
         sha256: sub.sha256 || '',
         downloadUrl: sub.downloadUrl || '',
+        releaseTag: sub.releaseTag || '',
+        releaseId: Number.isInteger(sub.releaseId) ? sub.releaseId : 0,
         changelog: sub.changelog || '',
         iconUrl: sub.iconUrl || existing.iconUrl || '',
         ogImageUrl: sub.ogImageUrl || existing.ogImageUrl || '',
@@ -114,7 +186,33 @@ async function main() {
     }
   }
 
-  // 2) Export published apps & accurate download counts to static data/apps.json
+  // 2) Publish draft releases for manually Admin-approved submissions too
+  const approvedSubsSnap = await db.collection('submissions').where('status', '==', 'approved').get();
+  for (const docSnap of approvedSubsSnap.docs) {
+    const sub = docSnap.data();
+    if (sub.releaseId || sub.releaseTag) {
+      await publishDraftRelease(sub.releaseId, sub.releaseTag);
+    }
+  }
+
+  // 3) Automatically DELETE GitHub Releases + tags for REJECTED submissions!
+  let deletedCount = 0;
+  const rejectedSnap = await db.collection('submissions').where('status', '==', 'rejected').get();
+  for (const docSnap of rejectedSnap.docs) {
+    const sub = docSnap.data();
+    if (sub.releaseDeleted) continue;
+    if (!sub.releaseId && !sub.releaseTag) continue;
+    const removed = await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
+    if (removed) {
+      await docSnap.ref.update({
+        releaseDeleted: true,
+        updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+      });
+      deletedCount++;
+    }
+  }
+
+  // 4) Export published apps & accurate download counts to static data/apps.json
   const appsSnap = await db.collection('apps').where('status', '==', 'published').get();
   const apps = [];
   for (const d of appsSnap.docs) {
@@ -155,7 +253,7 @@ async function main() {
     });
   }
 
-  // 3) Export public developer profiles to static data/developers.json
+  // 5) Export public developer profiles to static data/developers.json
   const devsSnap = await db.collection('developers').get();
   const developers = devsSnap.docs
     .map((d) => d.data())
@@ -176,7 +274,7 @@ async function main() {
   fs.writeFileSync(path.join(ROOT, 'data', 'apps.json'), JSON.stringify(apps, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(ROOT, 'data', 'developers.json'), JSON.stringify(developers, null, 2) + '\n', 'utf8');
 
-  console.log(`Synced cleanly: auto-approved ${approvedCount} submission(s), exported ${apps.length} app(s) and ${developers.length} developer(s).`);
+  console.log(`Synced: approved ${approvedCount}, deleted ${deletedCount} rejected release(s), exported ${apps.length} app(s) & ${developers.length} dev(s).`);
 }
 
 main().catch((err) => {

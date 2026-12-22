@@ -1,8 +1,8 @@
-name: Auto Approve & OG Sync
+name: Auto Approve & Release Sync
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
         run: |
           if [ -z "$SA" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Notice: Add FIREBASE_SERVICE_ACCOUNT_JSON in repo Settings -> Secrets -> Actions to enable unattended auto-approve & static OG page rebuilds."
+            echo "Notice: Add FIREBASE_SERVICE_ACCOUNT_JSON in repo Settings -> Secrets -> Actions to enable auto-approve & rejected release cleanup."
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
@@ -36,10 +36,12 @@ jobs:
         if: steps.sec.outputs.configured == 'true'
         run: npm install --no-save firebase-admin
 
-      - name: Run auto-approve & export static JSON
+      - name: Run auto-approve, release publish/delete & export static JSON
         if: steps.sec.outputs.configured == 'true'
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/auto-approve-sync.mjs
 
       - name: Commit & push updated catalog if changed

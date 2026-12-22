@@ -372,7 +372,7 @@ async function loadData() {
       const s = await sRes.json();
       state.store = {
         ...state.store,
-        name: s.name || state.store.name,
+        name: (s.name && !/omor app store/i.test(s.name)) ? s.name : 'App Store',
         accountName: s.accountName || state.store.accountName,
         siteUrl: s.siteUrl || state.store.siteUrl,
         ghBuilderUrl: s.ghBuilderUrl || state.store.ghBuilderUrl,
@@ -386,12 +386,21 @@ async function loadData() {
   } catch {}
 
   const merged = new Map();
+  const isLegacyDummy = (r) => {
+    const icon = String(r?.icon || r?.iconUrl || '');
+    const title = String(r?.title || '').trim();
+    const dev = String(r?.developer || r?.developerName || '');
+    if (/deepfocus\.svg|vplayer\.svg|tv-remote\.svg/i.test(icon)) return true;
+    if (/^(deepfocus|vplayer|tv remote)$/i.test(title) && /muhammed omor/i.test(dev)) return true;
+    return false;
+  };
   try {
     const aRes = await fetch(`${BASE}/data/apps.json`, { cache: 'no-store' });
     if (aRes.ok) {
       const arr = await aRes.json();
       if (Array.isArray(arr)) {
         for (const r of arr) {
+          if (isLegacyDummy(r)) continue;
           const norm = normalizeApp(r);
           if (norm && norm.status !== 'hidden' && norm.status !== 'banned' && norm.status !== 'draft') {
             merged.set(norm.packageName, norm);
