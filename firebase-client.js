@@ -1,14 +1,15 @@
-// Standalone Firebase v11 CDN client for App Store (MiniAppStoreBD).
-// Supports Google Sign-In, live store_config/store_assets, live apps catalog,
-// developer profiles + private contact isolation, submissions + 5-60m auto-approve,
-// low-KB JPEG media subcollections, 100%-completed download tracking (no Cloudflare Worker),
-// reviews + developer reply + atomic helpful vote batch, and abuse reports.
+// Standalone client services for App Store (MiniAppStoreBD).
+// Supports Google Sign-In (popup with mobile redirect fallback), live catalog sync,
+// developer profiles, app submissions with review window & safety checks,
+// compressed JPEG uploads, 100%-completed download tracking, reviews, and reports.
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   onAuthStateChanged,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
@@ -20,7 +21,6 @@ import {
   getDocFromServer,
   getDocs,
   setDoc,
-  addDoc,
   updateDoc,
   deleteDoc,
   query,
@@ -46,6 +46,7 @@ export const OperationType = Object.freeze({
 });
 
 let cachedCtx = null;
+let redirectChecked = false;
 
 export function getDeviceId() {
   const key = 'miniappstorebd_device_id';
@@ -72,21 +73,24 @@ export function formatAuthError(err, lang = 'en') {
   const bn = lang === 'bn';
   if (code === 'auth/unauthorized-domain') {
     return bn
-      ? `এই ডোমেইন (${host}) Firebase Authorized Domains-এ যুক্ত করা নেই। Firebase Console → Authentication → Settings → Authorized domains-এ "${host}" যোগ করুন।`
-      : `Domain "${host}" is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+      ? `এই ডোমেইন (${host}) থেকে Google লগইন অনুমোদিত নয়। অ্যাডমিনকে Authorized domains-এ "${host}" যোগ করতে হবে।`
+      : `Google Sign-In is not yet enabled for "${host}". Please add "${host}" to Authorized domains.`;
   }
   if (code === 'auth/popup-blocked') {
     return bn
       ? 'ব্রাউজার লগইন পপআপ ব্লক করেছে। পপআপ অনুমতি দিয়ে আবার চেষ্টা করুন।'
-      : 'Sign-in popup was blocked by the browser. Please allow popups and try again.';
+      : 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return bn ? 'লগইন বাতিল করা হয়েছে।' : 'Sign-in cancelled.';
   }
   if (code === 'auth/network-request-failed') {
-    return bn ? 'ইন্টারনেট সংযোগ সমস্যা। আবার চেষ্টা করুন।' : 'Network error during sign-in. Please check your connection.';
+    return bn ? 'ইন্টারনেট সংযোগ সমস্যা। আবার চেষ্টা করুন।' : 'Network error. Please check your internet connection and retry.';
   }
-  return err?.message || (bn ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google Sign-In failed.');
+  if (code === 'auth/internal-error' || code === 'auth/web-storage-unsupported') {
+    return bn ? 'ব্রাউজার কুকি বা স্টোরেজ ব্লক আছে। অন্য ব্রাউজারে চেষ্টা করুন।' : 'Please allow cookies in your browser settings and try again.';
+  }
+  return err?.message || (bn ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google Sign-In failed. Please try again.');
 }
 
 export function handleFirestoreError(error, operationType, path, auth) {
@@ -100,14 +104,21 @@ export function handleFirestoreError(error, operationType, path, auth) {
       emailVerified: Boolean(auth?.currentUser?.emailVerified),
     },
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error('Data Error:', JSON.stringify(errInfo));
   throw error;
 }
 
 export async function getFirebase() {
   if (cachedCtx) return cachedCtx;
-  const res = await fetch('/appstore/data/firebase-config.json', { cache: 'no-store' });
-  if (!res.ok) throw new Error('Missing Firebase configuration file.');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let res;
+  try {
+    res = await fetch('/appstore/data/firebase-config.json', { cache: 'no-store', signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error('Unable to load app configuration.');
   const cfg = await res.json();
   const app = initializeApp(cfg);
   const auth = getAuth(app);
@@ -122,17 +133,25 @@ export async function testConnection() {
   try {
     const { db } = await getFirebase();
     await getDocFromServer(doc(db, 'store_config', 'main'));
-  } catch (err) {
-    if (String(err?.message || '').includes('offline')) {
-      console.warn('Firestore appears offline.');
-    }
+  } catch {
+    // Non-fatal offline check
   }
 }
 
 export async function signInWithGoogle() {
   const { auth, provider } = await getFirebase();
-  const cred = await signInWithPopup(auth, provider);
-  return cred.user;
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return cred.user;
+  } catch (err) {
+    const code = err?.code || '';
+    // On mobile browsers where popups are blocked or unsupported, fall back smoothly to redirect login
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser() {
@@ -140,12 +159,18 @@ export async function signOutUser() {
   await signOut(auth);
 }
 
-export async function watchAuth(cb) {
+export async function watchAuth(cb, onRedirectError = null) {
   const { auth } = await getFirebase();
+  if (!redirectChecked) {
+    redirectChecked = true;
+    getRedirectResult(auth).catch((err) => {
+      if (onRedirectError) onRedirectError(err);
+    });
+  }
   return onAuthStateChanged(auth, cb);
 }
 
-// ---- Low-KB Client Image Compressor (JPEG Data URL, strictly bounded for Firestore) ----
+// ---- Low-KB Client Image Compressor (JPEG Data URL) ----
 export async function compressImageToDataUrl(file, { maxW = 720, maxH = 1280, maxBytes = 90000, quality = 0.78, fillBg = '#000000' } = {}) {
   if (!file || !file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file.');
@@ -318,7 +343,7 @@ export async function saveStoreAsset(assetId, { dataUrl, mimeType, byteSize }) {
   }
 }
 
-// ---- Published Apps Catalog (Live Firestore + Media) ----
+// ---- Published Apps Catalog ----
 export async function listPublishedApps() {
   const { db } = await getFirebase();
   try {
@@ -409,7 +434,7 @@ export async function adminSaveApp(appData) {
   }
 }
 
-export async function adminSaveAppMediaItem(pkg, mediaId, { kind, order, dataUrl, mimeType, byteSize }) {
+export async function adminSaveAppMediaItem(pkg, mediaId, { kind, order, dataUrl, byteSize }) {
   const { db, auth } = await getFirebase();
   const cleanPkg = String(pkg).trim().toLowerCase();
   try {
@@ -620,7 +645,7 @@ export async function adminUpdateDeveloperFlags(uid, { verified, banned }) {
   }
 }
 
-// ---- Submissions (with hidden 5-60 min publishAfterMs + blocked keyword flagging) ----
+// ---- Submissions ----
 export async function createSubmission({
   user, profile, submissionType = 'new', packageName, title, shortDesc, fullDesc,
   category, version, minAndroid, size, sha256, downloadUrl, changelog,
@@ -633,7 +658,6 @@ export async function createSubmission({
   const banned = await isPackageBanned(pkg);
   if (banned) throw new Error('This package name is permanently banned from App Store.');
 
-  // Check uniqueness for "new" submissions against live apps
   if (submissionType === 'new') {
     const existingApp = await getAppDoc(pkg);
     if (existingApp && existingApp.ownerId && existingApp.ownerId !== user.uid) {
@@ -759,18 +783,15 @@ export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
   const { db, auth } = await getFirebase();
   const pkg = sub.packageName.toLowerCase();
   try {
-    // 1) Copy compressed media from submission to live apps/{pkg}/media
     const media = await listSubmissionMedia(sub.submissionId);
     for (const m of media) {
       await adminSaveAppMediaItem(pkg, m.id, {
         kind: m.kind,
         order: m.order ?? 0,
         dataUrl: m.dataUrl,
-        mimeType: 'image/jpeg',
         byteSize: m.byteSize,
       });
     }
-    // 2) Write live app doc preserving existing download/rating stats if updating
     const existing = await getAppDoc(pkg);
     await adminSaveApp({
       packageName: pkg,
@@ -800,7 +821,6 @@ export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
       ratingAvg: existing?.ratingAvg || 0,
       ratingCount: existing?.ratingCount || 0,
     });
-    // 3) Mark submission approved
     await updateDoc(doc(db, 'submissions', sub.submissionId), {
       status: 'approved',
       adminNote: String(adminNote || 'Approved & published live').slice(0, 600),
@@ -824,7 +844,7 @@ export async function deleteSubmission(submissionId) {
   }
 }
 
-// ---- 100%-Completed Download Counter (Zero Cloudflare Worker — ReadableStream) ----
+// ---- 100%-Completed Download Counter ----
 export async function getCompletedDownloadCount(pkg) {
   const cleanPkg = String(pkg || '').trim().toLowerCase();
   if (!PKG_REGEX.test(cleanPkg)) return 0;
@@ -847,7 +867,7 @@ export async function recordCompletedDownload(pkg, version = '1.0.0') {
   try {
     const ref = doc(db, 'download_events', eventId);
     const existing = await getDoc(ref);
-    if (existing.exists()) return true; // Deduplicated per device
+    if (existing.exists()) return true;
     await setDoc(ref, {
       packageName: cleanPkg,
       deviceId,
@@ -861,8 +881,6 @@ export async function recordCompletedDownload(pkg, version = '1.0.0') {
   }
 }
 
-// Downloads via fetch() + ReadableStream; ONLY calls recordCompletedDownload after 100% bytes arrive.
-// If remote server blocks browser CORS, opens native browser download WITHOUT incrementing count.
 export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress }) {
   try {
     const res = await fetch(url, { mode: 'cors' });
@@ -891,7 +909,6 @@ export async function downloadApkWithTracking({ url, filename, packageName, vers
     const counted = await recordCompletedDownload(packageName, version);
     return { mode: 'tracked', counted, bytes: received };
   } catch {
-    // Graceful fallback when CORS blocks fetch() — never fakes a completed count
     const a = document.createElement('a');
     a.href = url;
     a.download = filename || `${packageName}.apk`;
@@ -1003,7 +1020,7 @@ export async function deleteReview(reviewId) {
   }
 }
 
-// ---- Abuse / Gambling / Malware Reports ----
+// ---- Abuse / Violation Reports ----
 export async function submitReport({ packageName, reason, details }) {
   const { db } = await getFirebase();
   const cleanPkg = String(packageName || '').trim().toLowerCase();

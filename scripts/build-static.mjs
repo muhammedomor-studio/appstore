@@ -92,6 +92,14 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <link rel="manifest" href="/appstore/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/appstore/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/appstore/assets/logo.png" />
+  <script>
+    try {
+      var _t = localStorage.getItem('miniappstorebd_theme');
+      if (_t === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      var _l = localStorage.getItem('miniappstorebd_lang');
+      if (_l === 'bn') document.documentElement.lang = 'bn';
+    } catch (e) {}
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -102,9 +110,15 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="/appstore/" data-nav="/appstore/">
-        <img class="brand-logo" src="/appstore/assets/logo.png" alt="App Store logo" width="34" height="34" />
-        <span>${esc(store.name)}</span>
+        <img class="brand-logo" id="store-logo-img" src="/appstore/assets/logo.png" alt="App Store logo" width="30" height="30" />
+        <span id="store-brand-name">${esc(store.name)}</span>
       </a>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a class="top-nav-btn" href="/appstore/" data-nav="/appstore/" id="desk-tab-discover">For you</a>
+        <a class="top-nav-btn" href="/appstore/charts/" data-nav="/appstore/charts/" id="desk-tab-charts">Top charts</a>
+        <a class="top-nav-btn" href="/appstore/saved/" data-nav="/appstore/saved/" id="desk-tab-saved">Saved</a>
+        <a class="top-nav-btn" href="/appstore/publish/" data-nav="/appstore/publish/" id="desk-tab-publish">Publish</a>
+      </nav>
       <div class="topbar-right">
         <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle dark mode">🌙</button>
         <div class="lang-toggle" role="group" aria-label="Language">
@@ -124,6 +138,24 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
       <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
     </div>
   </footer>
+  <nav class="bottom-nav" aria-label="Mobile navigation">
+    <a class="bottom-nav-item" href="/appstore/" data-nav="/appstore/" id="mob-tab-discover">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
+      <span>For you</span>
+    </a>
+    <a class="bottom-nav-item" href="/appstore/charts/" data-nav="/appstore/charts/" id="mob-tab-charts">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
+      <span>Top charts</span>
+    </a>
+    <a class="bottom-nav-item" href="/appstore/saved/" data-nav="/appstore/saved/" id="mob-tab-saved">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+      <span>Saved</span>
+    </a>
+    <a class="bottom-nav-item" href="/appstore/publish/" data-nav="/appstore/publish/" id="mob-tab-publish">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Publish</span>
+    </a>
+  </nav>
   <script type="module" src="/appstore/app.js"></script>
 </body>
 </html>
@@ -187,20 +219,26 @@ function main() {
   fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml, 'utf8');
   fs.writeFileSync(path.join(DIST, '404.html'), indexHtml, 'utf8');
 
-  // Static /publish/ page with OG preview
-  fs.mkdirSync(path.join(DIST, 'publish'), { recursive: true });
-  fs.writeFileSync(
-    path.join(DIST, 'publish', 'index.html'),
-    ogShell({
-      title: `Publish Your App — ${store.name} (${store.accountName || 'MiniAppStoreBD'})`,
-      desc: 'Create a Developer ID, read Terms & Privacy Policy, and submit your Android APK for review. Build without a computer using GH Builder.',
-      pageUrl: `${siteUrl}/publish/`,
-      ogImg: defaultOg,
-      store,
-      bodyHtml: `<div class="empty-state">Loading publishing guide...</div>`,
-    }),
-    'utf8'
-  );
+  // Static /charts/, /saved/, /publish/ pages with OG preview
+  for (const page of [
+    { dir: 'charts', title: `Top Charts — ${store.name}`, desc: 'Most downloaded, top rated, and popular Android APK apps on App Store.', body: 'Loading top charts...' },
+    { dir: 'saved', title: `Saved Apps — ${store.name}`, desc: 'Your saved Android apps and update alerts on App Store.', body: 'Loading saved apps...' },
+    { dir: 'publish', title: `Publish Your App — ${store.name} (${store.accountName || 'MiniAppStoreBD'})`, desc: 'Create a Developer ID, read Terms & Privacy Policy, and submit your Android APK for review. Build without a computer using GH Builder.', body: 'Loading publishing guide...' },
+  ]) {
+    fs.mkdirSync(path.join(DIST, page.dir), { recursive: true });
+    fs.writeFileSync(
+      path.join(DIST, page.dir, 'index.html'),
+      ogShell({
+        title: page.title,
+        desc: page.desc,
+        pageUrl: `${siteUrl}/${page.dir}/`,
+        ogImg: defaultOg,
+        store,
+        bodyHtml: `<div class="empty-state">${esc(page.body)}</div>`,
+      }),
+      'utf8'
+    );
+  }
 
   // Static /apk/<packageName>/ pages with full WhatsApp & Facebook OG preview
   for (const app of published) {

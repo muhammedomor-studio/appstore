@@ -149,29 +149,47 @@ function starsStr(rating) {
   return '★'.repeat(r) + '☆'.repeat(5 - r);
 }
 
+let navDepth = 0;
+
 function parseRoute() {
   let p = location.pathname.replace(/\/+$/, '');
-  if (!p.startsWith(BASE)) return { view: 'home' };
+  if (!p.startsWith(BASE)) return { view: 'home', tab: 'discover' };
   const sub = p.slice(BASE.length) || '/';
-  if (sub === '/' || sub === '') return { view: 'home' };
-  if (sub === '/publish') return { view: 'publish' };
+  if (sub === '/' || sub === '') return { view: 'home', tab: 'discover' };
   if (sub === '/charts') return { view: 'home', tab: 'charts' };
   if (sub === '/saved') return { view: 'home', tab: 'saved' };
+  if (sub === '/publish') return { view: 'publish', tab: 'publish' };
   const apkMatch = sub.match(/^\/apk\/([^/]+)$/);
   if (apkMatch) return { view: 'apk', packageName: decodeURIComponent(apkMatch[1]).toLowerCase() };
   const devMatch = sub.match(/^\/dev\/([^/]+)$/);
   if (devMatch) return { view: 'dev', developerId: decodeURIComponent(devMatch[1]).toLowerCase() };
-  return { view: 'home' };
+  return { view: 'home', tab: 'discover' };
 }
 
 function navigate(url, replace = false) {
+  const target = new URL(url, location.origin).pathname;
+  if (target === location.pathname && !replace) {
+    renderRoute();
+    return;
+  }
   if (replace) history.replaceState({}, '', url);
-  else history.pushState({}, '', url);
-  const route = parseRoute();
-  if (route.tab) state.activeTab = route.tab;
-  else if (route.view === 'home' && !route.tab && url === `${BASE}/`) state.activeTab = 'discover';
+  else {
+    navDepth++;
+    history.pushState({}, '', url);
+  }
   window.scrollTo({ top: 0, behavior: 'auto' });
   renderRoute();
+}
+
+function goBack(fallback = `${BASE}/`) {
+  if (navDepth > 0) {
+    navDepth--;
+    history.back();
+  } else if (document.referrer && document.referrer.startsWith(location.origin + BASE)) {
+    history.back();
+  } else {
+    navigate(fallback);
+  }
 }
 
 function syncChrome() {
@@ -194,7 +212,8 @@ function syncChrome() {
   }
 
   const route = parseRoute();
-  const curTab = route.view === 'publish' ? 'publish' : (route.view === 'home' ? state.activeTab : '');
+  const curTab = route.view === 'publish' ? 'publish' : (route.view === 'home' ? (route.tab || 'discover') : '');
+  state.activeTab = route.tab || 'discover';
   const mapLabels = {
     discover: L.tabDiscover,
     charts: L.tabCharts,
@@ -752,7 +771,7 @@ async function renderAppDetail(pkg) {
   const hasApk = Boolean(safeUrl(app.downloadUrl));
 
   root.innerHTML = `
-    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    <a class="back-link" href="${BASE}/" data-back="1">← ${esc(L.backToStore)}</a>
     ${hasUpdate ? `<div class="notice notice-ok" style="margin-bottom:12px;">${esc(L.updateAvail)} (${esc(savedOldVer)} → v${esc(app.version)})</div>` : ''}
 
     <article class="detail-card">
@@ -1093,7 +1112,7 @@ async function renderDeveloperProfile(devId) {
   const socialLinks = dev.socialLinks || {};
 
   root.innerHTML = `
-    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    <a class="back-link" href="${BASE}/" data-back="1">← ${esc(L.backToStore)}</a>
     <section class="dev-hero-card">
       <img class="dev-avatar-lg" src="${esc(resolveDevAvatar(dev))}" alt="${esc(dev.displayName)}" />
       <div style="flex:1;min-width:200px;">
@@ -1140,7 +1159,7 @@ function renderPublishPage() {
   const privacyLines = privacyText.split('\n').map((s) => s.trim()).filter(Boolean);
 
   root.innerHTML = `
-    <a class="back-link" href="${BASE}/" data-nav="${BASE}/">← ${esc(L.backToStore)}</a>
+    <a class="back-link" href="${BASE}/" data-back="1">← ${esc(L.backToStore)}</a>
     <section class="panel">
       <h1 style="margin:0 0 8px;font-size:clamp(1.4rem,4.5vw,2rem);">${esc(L.pubTitle)}</h1>
       <p style="margin:0 0 16px;color:var(--ink-secondary);max-width:65ch;">${esc(L.pubSub)}</p>
@@ -1298,6 +1317,12 @@ function renderRoute() {
 
 function bindGlobalEvents() {
   document.addEventListener('click', (e) => {
+    const backBtn = e.target.closest('[data-back]');
+    if (backBtn) {
+      e.preventDefault();
+      goBack(`${BASE}/`);
+      return;
+    }
     const nav = e.target.closest('[data-nav]');
     if (nav) {
       e.preventDefault();
@@ -1307,10 +1332,8 @@ function bindGlobalEvents() {
     const tabBtn = e.target.closest('[data-tab]');
     if (tabBtn) {
       e.preventDefault();
-      state.activeTab = tabBtn.dataset.tab;
-      const route = parseRoute();
-      if (route.view !== 'home') navigate(`${BASE}/`);
-      else renderRoute();
+      const map = { discover: `${BASE}/`, charts: `${BASE}/charts/`, saved: `${BASE}/saved/`, publish: `${BASE}/publish/` };
+      navigate(map[tabBtn.dataset.tab] || `${BASE}/`);
       return;
     }
     const langBtn = e.target.closest('[data-lang]');
@@ -1325,7 +1348,10 @@ function bindGlobalEvents() {
     syncChrome();
   });
 
-  window.addEventListener('popstate', renderRoute);
+  window.addEventListener('popstate', () => {
+    if (navDepth > 0) navDepth--;
+    renderRoute();
+  });
 }
 
 async function init() {

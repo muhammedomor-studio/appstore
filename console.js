@@ -23,7 +23,6 @@ import {
 } from '/appstore/firebase-client.js';
 
 const BASE = '/appstore';
-const REPO_DEFAULT = 'muhammedomor-studio/appstore';
 
 const VIOLATION_PRESETS = [
   'Gambling / Betting content',
@@ -69,8 +68,6 @@ const state = {
   editOg: null,
   editShots: [],
   editExistingMedia: [],
-  // Optional PAT in sessionStorage for direct GitHub Release APK uploads
-  ghPat: (() => { try { return sessionStorage.getItem('miniappstorebd_gh_pat') || ''; } catch { return ''; } })(),
 };
 
 function esc(str) {
@@ -96,12 +93,32 @@ function kbLabel(bytes) {
   return `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`;
 }
 
+function getHashTab() {
+  const h = location.hash.replace(/^#/, '').trim().toLowerCase();
+  return h || '';
+}
+
+function switchTab(nextTab, replace = false) {
+  state.tab = nextTab;
+  state.editingPkg = null;
+  const newHash = `#${nextTab}`;
+  if (location.hash !== newHash) {
+    if (replace) history.replaceState({}, '', newHash);
+    else history.pushState({}, '', newHash);
+  }
+  render();
+}
+
 function syncChrome() {
   const L = t(state.lang);
   document.documentElement.lang = state.lang;
   document.documentElement.setAttribute('data-theme', state.theme);
   const titleEl = document.getElementById('console-brand-title');
-  if (titleEl) titleEl.textContent = state.isAdmin ? L.adminTitle : L.consoleTitle;
+  if (titleEl) {
+    const isNarrow = window.innerWidth <= 520;
+    if (state.isAdmin) titleEl.textContent = isNarrow ? 'Admin' : L.adminTitle;
+    else titleEl.textContent = isNarrow ? 'Console' : L.consoleTitle;
+  }
   document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === state.lang));
   const themeBtn = document.getElementById('theme-toggle');
   if (themeBtn) themeBtn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
@@ -129,21 +146,24 @@ function getCategories() {
 async function loadWorkspace() {
   if (!state.user) return;
   state.isAdmin = isAdminUser(state.user);
-  state.storeConfig = await getStoreConfig();
-  [state.profile, state.priv, state.mySubs] = await Promise.all([
-    getDeveloperProfile(state.user.uid),
-    getDeveloperPrivate(state.user.uid),
-    listMySubmissions(state.user.uid),
+  state.storeConfig = await getStoreConfig().catch(() => null);
+  const [profile, priv, mySubs] = await Promise.all([
+    getDeveloperProfile(state.user.uid).catch(() => null),
+    getDeveloperPrivate(state.user.uid).catch(() => null),
+    listMySubmissions(state.user.uid).catch(() => []),
   ]);
+  state.profile = profile;
+  state.priv = priv;
+  state.mySubs = mySubs || [];
   try {
     const pubApps = await listPublishedApps();
     state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
   } catch { state.myApps = []; }
 
+  const hTab = getHashTab();
   if (state.isAdmin) {
-    if (!['analytics', 'queue', 'apps', 'reports', 'devs', 'reviews', 'settings', 'bans'].includes(state.tab)) {
-      state.tab = 'analytics';
-    }
+    const allowed = ['analytics', 'queue', 'apps', 'reports', 'devs', 'reviews', 'settings', 'bans'];
+    state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : 'analytics');
     const [allApps, allSubs, allDevs, allReports, allReviews, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
       listAllAppsAdmin().catch(() => []),
       listAllSubmissions().catch(() => []),
@@ -163,9 +183,8 @@ async function loadWorkspace() {
     state.logoAsset = logoAsset;
     state.ogAsset = ogAsset;
   } else {
-    if (!['my', 'submit', 'profile'].includes(state.tab)) {
-      state.tab = state.profile ? 'my' : 'profile';
-    }
+    const allowed = ['my', 'submit', 'profile'];
+    state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : (state.profile ? 'my' : 'profile'));
   }
 }
 
@@ -231,7 +250,7 @@ function renderDeveloperConsole(root) {
     <div id="con-body"></div>
   `;
   root.querySelectorAll('[data-con-tab]').forEach((b) => {
-    b.addEventListener('click', () => { state.tab = b.dataset.conTab; render(); });
+    b.addEventListener('click', () => switchTab(b.dataset.conTab));
   });
   const body = document.getElementById('con-body');
   if (state.tab === 'profile') renderDevProfileTab(body);
@@ -445,7 +464,7 @@ function renderDevSubmitTab(body) {
         </div>
         <div class="form-group full">
           <label>APK Download URL (https://...) *</label>
-          <input class="input" id="sf-url" type="url" required maxlength="600" placeholder="https://github.com/.../app-release.apk" />
+          <input class="input" id="sf-url" type="url" required maxlength="600" placeholder="https://example.com/app-release.apk" />
         </div>
         <div class="form-group">
           <label>Size (e.g. 12 MB)</label>
@@ -652,7 +671,7 @@ function renderAdminConsole(root) {
     <div id="adm-body"></div>
   `;
   root.querySelectorAll('[data-adm-tab]').forEach((b) => {
-    b.addEventListener('click', () => { state.tab = b.dataset.admTab; state.editingPkg = null; render(); });
+    b.addEventListener('click', () => switchTab(b.dataset.admTab));
   });
   const body = document.getElementById('adm-body');
   if (state.tab === 'analytics') renderAdmAnalytics(body);
@@ -820,7 +839,7 @@ function renderAdmApps(body) {
       <button type="button" class="btn btn-primary btn-sm" id="new-live-app">+ Add / Publish App</button>
     </div>
     <div class="panel">
-      ${state.allApps.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No apps in Firestore catalog yet.</p>` : state.allApps.map((a) => `
+      ${state.allApps.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No published apps yet.</p>` : state.allApps.map((a) => `
         <div class="list-row">
           <div class="list-row-meta">
             <div style="font-weight:700;">${esc(a.title)} <span class="mono" style="font-weight:400;">v${esc(a.version)}</span> ${a.featured ? '⭐' : ''} ${a.editorsPick ? '🏅' : ''}</div>
@@ -974,22 +993,6 @@ function renderAdmAppEditor(body) {
         <button type="submit" class="btn btn-primary">Save App Live</button>
       </div>
     </form>
-
-    <details style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px;">
-      <summary style="cursor:pointer;font-weight:600;font-size:0.9rem;">Optional: Upload APK directly to GitHub Releases</summary>
-      <p class="form-hint">Only needed if you want to upload an APK binary from this browser without using GitHub UI. Token stays in sessionStorage only.</p>
-      <div class="form-grid" style="margin-top:10px;">
-        <div class="form-group">
-          <label>GitHub PAT (repo scope, session only)</label>
-          <input class="input mono" id="gh-pat-input" type="password" value="${esc(state.ghPat)}" placeholder="ghp_..." />
-        </div>
-        <div class="form-group">
-          <label>APK File</label>
-          <input class="input" id="gh-apk-file" type="file" accept=".apk" />
-        </div>
-      </div>
-      <button type="button" class="btn btn-outline btn-sm" id="gh-upload-apk-btn" style="margin-top:10px;">Upload APK to Release</button>
-    </details>
   </div>`;
 
   document.getElementById('cancel-edit-app')?.addEventListener('click', () => { state.editingPkg = null; render(); });
@@ -1053,40 +1056,6 @@ function renderAdmAppEditor(body) {
       showToast('App saved live!');
       await loadWorkspace();
       render();
-    } catch (err) { showToast(err.message); }
-  });
-
-  document.getElementById('gh-upload-apk-btn')?.addEventListener('click', async () => {
-    const token = document.getElementById('gh-pat-input').value.trim();
-    const file = document.getElementById('gh-apk-file').files?.[0];
-    const pkg = document.getElementById('af-pkg').value.trim().toLowerCase();
-    const ver = document.getElementById('af-ver').value.trim();
-    if (!token || !file || !pkg || !ver) return showToast('Enter PAT, package name, version, and choose an APK file.');
-    try { sessionStorage.setItem('miniappstorebd_gh_pat', token); state.ghPat = token; } catch {}
-    const tag = `${pkg}-v${ver}`;
-    try {
-      let relRes = await fetch(`https://api.github.com/repos/${REPO_DEFAULT}/releases/tags/${encodeURIComponent(tag)}`, { headers: { Authorization: `token ${token}` } });
-      let rel = relRes.ok ? await relRes.json() : null;
-      if (!rel) {
-        const cr = await fetch(`https://api.github.com/repos/${REPO_DEFAULT}/releases`, {
-          method: 'POST',
-          headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tag_name: tag, name: `${pkg} v${ver}`, body: `Release v${ver}`, draft: false }),
-        });
-        if (!cr.ok) throw new Error('Could not create GitHub release.');
-        rel = await cr.json();
-      }
-      const upUrl = rel.upload_url.replace('{?name,label}', `?name=${encodeURIComponent(`${pkg}-v${ver}.apk`)}`);
-      const up = await fetch(upUrl, {
-        method: 'POST',
-        headers: { Authorization: `token ${token}`, 'Content-Type': 'application/vnd.android.package-archive' },
-        body: file,
-      });
-      if (!up.ok) throw new Error('APK upload failed.');
-      const asset = await up.json();
-      document.getElementById('af-url').value = asset.browser_download_url;
-      document.getElementById('af-size').value = `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
-      showToast('APK uploaded! Click Save App Live to publish.');
     } catch (err) { showToast(err.message); }
   });
 }
@@ -1369,22 +1338,69 @@ function bindChromeEvents() {
     state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
     syncChrome();
   });
+  document.getElementById('console-back-btn')?.addEventListener('click', () => {
+    if (state.editingPkg !== null) { state.editingPkg = null; render(); return; }
+    if (location.hash && location.hash !== '#my' && location.hash !== '#analytics') {
+      history.back();
+    } else if (document.referrer && document.referrer.startsWith(location.origin + BASE) && !document.referrer.includes('/console')) {
+      history.back();
+    } else {
+      location.href = `${BASE}/`;
+    }
+  });
+  window.addEventListener('hashchange', () => {
+    const h = getHashTab();
+    if (h) { state.tab = h; state.editingPkg = null; render(); }
+  });
+  window.addEventListener('resize', () => syncChrome());
 }
 
 async function init() {
   bindChromeEvents();
   syncChrome();
-  await watchAuth(async (u) => {
-    state.user = u || null;
-    state.authReady = true;
-    state.authError = '';
-    if (state.user) {
-      await loadWorkspace();
-    } else {
-      state.isAdmin = false;
+
+  // Safety timeout: never leave the user stuck on "Opening Console..." forever
+  const fallbackTimer = setTimeout(() => {
+    if (!state.authReady) {
+      state.authReady = true;
+      state.authError = state.lang === 'bn'
+        ? 'সংযোগে কিছুটা দেরি হচ্ছে। নিচে Google দিয়ে লগইন চেষ্টা করুন।'
+        : 'Connection is slow. You can still sign in with Google below.';
+      render();
     }
+  }, 3500);
+
+  try {
+    await watchAuth(
+      async (u) => {
+        clearTimeout(fallbackTimer);
+        state.user = u || null;
+        state.authReady = true;
+        if (state.user) {
+          state.authError = '';
+          try {
+            await loadWorkspace();
+          } catch (err) {
+            console.error('Workspace load error:', err);
+          }
+        } else {
+          state.isAdmin = false;
+        }
+        render();
+      },
+      (redirectErr) => {
+        clearTimeout(fallbackTimer);
+        state.authReady = true;
+        state.authError = formatAuthError(redirectErr, state.lang);
+        render();
+      }
+    );
+  } catch (err) {
+    clearTimeout(fallbackTimer);
+    state.authReady = true;
+    state.authError = formatAuthError(err, state.lang);
     render();
-  });
+  }
 }
 
 init();

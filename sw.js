@@ -1,14 +1,12 @@
-const CACHE = 'miniappstorebd-v2';
-const SHELL = [
-  '/appstore/',
-  '/appstore/styles.css',
+const CACHE = 'miniappstorebd-v3';
+const ASSETS = [
   '/appstore/assets/logo.png',
   '/appstore/assets/favicon.png',
   '/appstore/assets/default-og.jpg',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).catch(() => {}));
   self.skipWaiting();
 });
 
@@ -22,16 +20,16 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
-  if (req.url.includes('firestore') || req.url.includes('googleapis')) return;
+  // Never intercept navigations, JS modules, CSS, or config JSON — always load fresh
+  if (req.mode === 'navigate' || req.url.endsWith('.js') || req.url.endsWith('.json') || req.url.endsWith('.css')) return;
+  if (!req.url.includes('/appstore/assets/')) return;
   e.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res.ok && req.url.includes('/appstore/assets/')) {
-          const clone = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(req))
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res.ok) {
+        const clone = res.clone();
+        caches.open(CACHE).then((c) => c.put(req, clone)).catch(() => {});
+      }
+      return res;
+    }))
   );
 });

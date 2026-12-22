@@ -23,9 +23,10 @@
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
+      <button type="button" class="header-back-btn" id="console-back-btn" aria-label="Back">←</button>
       <a class="brand" href="/appstore/">
-        <img class="brand-logo" src="/appstore/assets/logo.png" alt="App Store logo" width="34" height="34" />
-        <span id="console-brand-title">Developer Console</span>
+        <img class="brand-logo" src="/appstore/assets/logo.png" alt="App Store logo" width="30" height="30" />
+        <span id="console-brand-title">Console</span>
       </a>
       <div class="topbar-right">
         <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle dark mode">🌙</button>
@@ -40,7 +41,10 @@
 
   <main>
     <div class="container console-shell" id="console-root">
-      <div class="empty-state">Loading console...</div>
+      <div class="panel" style="max-width:460px;margin:20px auto;text-align:center;padding:28px 20px;">
+        <img src="/appstore/assets/logo.png" alt="App Store" style="width:60px;height:60px;border-radius:16px;margin:0 auto 12px;background:#000;" />
+        <p style="margin:0;color:var(--ink-muted);">Opening Console...</p>
+      </div>
     </div>
   </main>
 

@@ -102,34 +102,61 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
   position: sticky;
   top: 0;
   z-index: 40;
+  width: 100%;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
 .topbar-inner {
-  height: 58px;
+  height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-weight: 700;
-  font-size: clamp(0.96rem, 3.6vw, 1.12rem);
+  font-size: clamp(0.9rem, 3.6vw, 1.08rem);
   letter-spacing: -0.02em;
   color: var(--ink);
-  white-space: nowrap;
-  flex-shrink: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
+.brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-back-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.header-back-btn:hover { background: var(--surface-muted); }
+
 .brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   object-fit: cover;
   background: #000;
   border: 1px solid rgba(128, 128, 128, 0.2);
@@ -141,6 +168,7 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .top-nav-btn {
@@ -165,9 +193,9 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
 }
 
 .icon-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--ink);
@@ -175,7 +203,7 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  font-size: 1rem;
+  font-size: 0.96rem;
   flex-shrink: 0;
 }
 .icon-btn:hover { background: var(--surface-muted); }
@@ -186,7 +214,7 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
   background: var(--surface-muted);
   border-radius: 8px;
   padding: 2px;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
 }
 
@@ -194,33 +222,36 @@ button, input, textarea, select { font-family: inherit; font-size: inherit; max-
   border: none;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
-  min-height: 28px;
+  min-height: 26px;
 }
 .lang-btn.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
 
 .avatar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 2px 8px 2px 3px;
+  gap: 5px;
+  height: 34px;
+  padding: 2px 7px 2px 3px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
   cursor: pointer;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
 }
-.avatar-btn img { width: 28px; height: 28px; border-radius: 999px; object-fit: cover; }
+.avatar-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-btn img { width: 26px; height: 26px; border-radius: 999px; object-fit: cover; flex-shrink: 0; }
 
 main {
   flex: 1;
@@ -717,10 +748,10 @@ main {
 }
 .textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
 
-.list-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.list-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .list-row:last-child { border-bottom: none; }
-.list-row-icon { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; background: var(--surface-muted); border: 1px solid var(--border); flex-shrink: 0; }
-.list-row-meta { flex: 1; min-width: 180px; }
+.list-row-icon { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; background: var(--surface-muted); border: 1px solid var(--border); flex-shrink: 0; }
+.list-row-meta { flex: 1 1 150px; min-width: 0; }
 .list-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .status-pending { color: var(--warn); font-weight: 700; }
@@ -799,18 +830,31 @@ main {
 }
 
 @media (max-width: 640px) {
+  .container { padding: 0 12px; }
+  .topbar-inner { gap: 6px; height: 54px; }
+  .topbar-right { gap: 4px; }
   .topbar-nav { display: none; }
   .bottom-nav { display: grid; }
+  .hide-xs { display: none; }
   .app-grid { grid-template-columns: 1fr; }
-  .spotlight { grid-template-columns: 1fr; padding: 18px; }
-  .spotlight-icon { width: 70px; height: 70px; order: -1; }
-  .detail-card, .panel { padding: 16px; }
+  .spotlight { grid-template-columns: 1fr; padding: 16px; }
+  .spotlight-icon { width: 64px; height: 64px; order: -1; }
+  .detail-card, .panel { padding: 14px; border-radius: 14px; }
   .detail-header { flex-direction: column; gap: 12px; }
-  .detail-icon { width: 76px; height: 76px; }
+  .detail-icon { width: 72px; height: 72px; }
   .detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .detail-actions .btn { flex: 1 1 120px; }
   .form-grid { grid-template-columns: 1fr; }
-  .shot-thumb { height: 230px; }
-  .lang-btn { padding: 4px 6px; font-size: 0.7rem; }
-  .brand-logo { width: 30px; height: 30px; }
+  .shot-thumb { height: 220px; }
+  .icon-btn { width: 32px; height: 32px; font-size: 0.9rem; }
+  .lang-btn { padding: 3px 6px; font-size: 0.68rem; min-height: 24px; }
+  .brand-logo { width: 28px; height: 28px; }
+  .avatar-btn { max-width: 44px; padding: 2px; justify-content: center; }
+  .avatar-btn span { display: none; }
+  .footer-inner { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .chart-row { padding: 11px 12px; gap: 10px; }
+  .chart-icon { width: 46px; height: 46px; }
+  .dev-hero-card { padding: 16px; }
+  .kpi-grid { gap: 8px; }
+  .kpi-card { padding: 12px; }
 }

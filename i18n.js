@@ -60,16 +60,16 @@ export const DEFAULT_TERMS = {
 export const DEFAULT_PRIVACY = {
   en: [
     'No login to download: Anyone can browse, read reviews, and download Android APKs without an account.',
-    'Google Sign-In: Developers and reviewers authenticate with Google via Firebase Authentication.',
-    'Private contact isolation: Developer emails and WhatsApp numbers are kept strictly private for owner and admin only.',
-    'Local preferences: Browser storage saves only your language, theme, saved wishlist, and anonymous device key for accurate download counting.',
+    'Google Sign-In: Developers and reviewers can sign in easily with their Google account.',
+    'Private contact protection: Developer contact details remain private and are never shown publicly.',
+    'User preferences: Your language, theme, and saved apps stay conveniently set on your device.',
     'Data control: You can edit or delete your reviews and developer profile details at any time.',
   ].join('\n'),
   bn: [
     'ডাউনলোডে লগইন লাগে না: যে কেউ অ্যাকাউন্ট ছাড়াই অ্যাপ দেখতে, রিভিউ পড়তে ও APK ডাউনলোড করতে পারবেন।',
-    'Google লগইন: ডেভেলপার ও রিভিউদাতারা Firebase Authentication-এর মাধ্যমে Google দিয়ে লগইন করেন।',
-    'ব্যক্তিগত তথ্যের সুরক্ষা: ডেভেলপারের ইমেইল ও WhatsApp নম্বর সম্পূর্ণ প্রাইভেটভাবে সংরক্ষিত থাকে।',
-    'লোকাল স্টোরেজ: ভাষা, ডার্ক মোড, সেভড উইশলিস্ট এবং সঠিক ডাউনলোড কাউন্টের জন্য শুধু ন্যূনতম ব্রাউজার স্টোরেজ ব্যবহৃত হয়।',
+    'Google লগইন: ডেভেলপার ও রিভিউদাতারা সহজেই Google অ্যাকাউন্ট দিয়ে লগইন করতে পারবেন।',
+    'ব্যক্তিগত তথ্যের সুরক্ষা: ডেভেলপারের ব্যক্তিগত যোগাযোগ তথ্য গোপন রাখা হয় এবং পাবলিকলি দেখানো হয় না।',
+    'পছন্দসমূহ সংরক্ষণ: ভাষা, থিম এবং সেভড অ্যাপগুলো আপনার ডিভাইসে সুবিধাজনকভাবে থাকে।',
     'তথ্য নিয়ন্ত্রণ: যেকোনো সময় আপনার রিভিউ বা প্রোফাইল তথ্য পরিবর্তন ও মুছতে পারবেন।',
   ].join('\n'),
 };

@@ -42,13 +42,13 @@
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="/appstore/" data-nav="/appstore/">
-        <img class="brand-logo" id="store-logo-img" src="/appstore/assets/logo.png" alt="App Store logo" width="34" height="34" />
+        <img class="brand-logo" id="store-logo-img" src="/appstore/assets/logo.png" alt="App Store logo" width="30" height="30" />
         <span id="store-brand-name">App Store</span>
       </a>
       <nav class="topbar-nav" aria-label="Primary">
-        <button type="button" class="top-nav-btn active" data-tab="discover" id="desk-tab-discover">For you</button>
-        <button type="button" class="top-nav-btn" data-tab="charts" id="desk-tab-charts">Top charts</button>
-        <button type="button" class="top-nav-btn" data-tab="saved" id="desk-tab-saved">Saved</button>
+        <a class="top-nav-btn active" href="/appstore/" data-nav="/appstore/" id="desk-tab-discover">For you</a>
+        <a class="top-nav-btn" href="/appstore/charts/" data-nav="/appstore/charts/" id="desk-tab-charts">Top charts</a>
+        <a class="top-nav-btn" href="/appstore/saved/" data-nav="/appstore/saved/" id="desk-tab-saved">Saved</a>
         <a class="top-nav-btn" href="/appstore/publish/" data-nav="/appstore/publish/" id="desk-tab-publish">Publish</a>
       </nav>
       <div class="topbar-right">
@@ -78,18 +78,18 @@
   </footer>
 
   <nav class="bottom-nav" aria-label="Mobile navigation">
-    <button type="button" class="bottom-nav-item active" data-tab="discover" id="mob-tab-discover">
+    <a class="bottom-nav-item active" href="/appstore/" data-nav="/appstore/" id="mob-tab-discover">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
       <span>For you</span>
-    </button>
-    <button type="button" class="bottom-nav-item" data-tab="charts" id="mob-tab-charts">
+    </a>
+    <a class="bottom-nav-item" href="/appstore/charts/" data-nav="/appstore/charts/" id="mob-tab-charts">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
       <span>Top charts</span>
-    </button>
-    <button type="button" class="bottom-nav-item" data-tab="saved" id="mob-tab-saved">
+    </a>
+    <a class="bottom-nav-item" href="/appstore/saved/" data-nav="/appstore/saved/" id="mob-tab-saved">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
       <span>Saved</span>
-    </button>
+    </a>
     <a class="bottom-nav-item" href="/appstore/publish/" data-nav="/appstore/publish/" id="mob-tab-publish">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
       <span>Publish</span>
