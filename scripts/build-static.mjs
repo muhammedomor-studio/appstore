@@ -112,6 +112,7 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
       <a class="brand" href="/appstore/" data-nav="/appstore/">
         <img class="brand-logo" id="store-logo-img" src="/appstore/assets/logo.png" alt="App Store logo" width="30" height="30" />
         <span id="store-brand-name">${esc(store.name)}</span>
+        <span class="beta-badge" id="store-beta-badge">Beta</span>
       </a>
       <nav class="topbar-nav" aria-label="Primary">
         <a class="top-nav-btn" href="/appstore/" data-nav="/appstore/" id="desk-tab-discover">For you</a>
@@ -135,7 +136,10 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <footer class="footer">
     <div class="container footer-inner">
       <span id="footer-copy">© ${new Date().getFullYear()} ${esc(store.accountName || 'MiniAppStoreBD')} · ${esc(store.name)}</span>
-      <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
+      <div class="footer-links">
+        <button type="button" class="footer-feedback-btn" id="footer-feedback-btn">Feedback</button>
+        <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
+      </div>
     </div>
   </footer>
   <nav class="bottom-nav" aria-label="Mobile navigation">

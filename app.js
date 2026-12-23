@@ -13,10 +13,10 @@ import {
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
   getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia,
-  listAllDevelopers, getDeveloperByHandle,
+  listAllDevelopers, getDeveloperByHandle, getDeveloperProfile,
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
-  submitReport,
+  submitReport, submitFeedback, notifyWorker,
 } from '/appstore/firebase-client.js';
 
 const SAVED_KEY = 'miniappstorebd_saved';
@@ -201,6 +201,8 @@ function syncChrome() {
   if (logoEl && state.logoSrc) logoEl.src = state.logoSrc;
   const brandEl = document.getElementById('store-brand-name');
   if (brandEl) brandEl.textContent = state.store.name || L.storeName;
+  const betaEl = document.getElementById('store-beta-badge');
+  if (betaEl) betaEl.style.display = state.store.betaLabel === false ? 'none' : 'inline-flex';
 
   document.querySelectorAll('.lang-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lang === state.lang);
@@ -238,6 +240,8 @@ function syncChrome() {
   if (copyEl) copyEl.textContent = `© ${new Date().getFullYear()} ${state.store.accountName || L.accountName} · ${state.store.name || L.storeName}`;
   const pubEl = document.getElementById('footer-publish-link');
   if (pubEl) pubEl.textContent = L.footerPublish;
+  const fbEl = document.getElementById('footer-feedback-btn');
+  if (fbEl) fbEl.textContent = L.footerFeedback;
 
   renderAuthSlot();
 }
@@ -442,6 +446,8 @@ async function loadData() {
         descEn: cfg.descEn || '',
         descBn: cfg.descBn || '',
         ghBuilderUrl: cfg.ghBuilderUrl || state.store.ghBuilderUrl,
+        workerBaseUrl: cfg.workerBaseUrl || '',
+        betaLabel: cfg.betaLabel !== false,
         categories: Array.isArray(cfg.categories) && cfg.categories.length ? (cfg.categories[0] === 'All' ? cfg.categories : ['All', ...cfg.categories]) : state.store.categories,
         featuredPkg: cfg.featuredPkg || '',
         editorsPicks: Array.isArray(cfg.editorsPicks) ? cfg.editorsPicks : [],
@@ -913,8 +919,10 @@ async function renderAppDetail(pkg) {
       <div id="dl-status-txt">${esc(L.downloading)}...</div>
       <div class="progress-track"><div class="progress-fill" id="dl-fill" style="width:2%;"></div></div>
     </div>`;
+    const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+    const dlUrl = workerBase ? `${workerBase}/download/${encodeURIComponent(app.packageName)}` : app.downloadUrl;
     const res = await downloadApkWithTracking({
-      url: app.downloadUrl,
+      url: dlUrl,
       filename: `${app.packageName}-v${app.version}.apk`,
       packageName: app.packageName,
       version: app.version,
@@ -1043,12 +1051,14 @@ function renderReviewsPanel(app, reviews) {
     e.preventDefault();
     if (!state.myRating) return showToast(L.reviewPickStar);
     try {
+      const reviewComment = document.getElementById('review-comment').value;
       await saveReview({
         packageName: app.packageName,
         user: state.user,
         rating: state.myRating,
-        comment: document.getElementById('review-comment').value,
+        comment: reviewComment,
       });
+      notifyWorker(state.store.workerBaseUrl, { type: 'review', packageName: app.packageName, rating: state.myRating, comment: reviewComment });
       showToast(L.reviewSaved);
       const next = await listReviews(app.packageName);
       renderReviewsPanel(app, next);
@@ -1357,6 +1367,8 @@ function bindGlobalEvents() {
     syncChrome();
   });
 
+  document.getElementById('footer-feedback-btn')?.addEventListener('click', () => openFeedbackModal());
+
   window.addEventListener('popstate', () => {
     if (navDepth > 0) navDepth--;
     renderRoute();
@@ -1383,6 +1395,91 @@ async function init() {
 
   await loadData();
   renderRoute();
+}
+
+async function openFeedbackModal() {
+  const L = t(state.lang);
+  const bn = state.lang === 'bn';
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  const close = () => wrap.remove();
+
+  if (!state.user) {
+    wrap.innerHTML = `<div class="modal-box">
+      <h3>${esc(L.feedbackTitle)}</h3>
+      <p style="color:var(--ink-secondary);font-size:0.9rem;margin:0 0 14px;">${esc(L.feedbackDevOnly)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="fb-close">${bn ? 'বন্ধ' : 'Close'}</button>
+        <a class="btn btn-primary btn-sm" href="${BASE}/console/">${esc(L.feedbackOpenConsole)}</a>
+      </div>
+    </div>`;
+    wrap.querySelector('#fb-close').addEventListener('click', close);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    document.body.appendChild(wrap);
+    return;
+  }
+
+  const profile = await getDeveloperProfile(state.user.uid).catch(() => null);
+  if (!profile) {
+    wrap.innerHTML = `<div class="modal-box">
+      <h3>${esc(L.feedbackTitle)}</h3>
+      <p style="color:var(--ink-secondary);font-size:0.9rem;margin:0 0 14px;">${esc(L.feedbackDevOnly)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="fb-close">${bn ? 'বন্ধ' : 'Close'}</button>
+        <a class="btn btn-primary btn-sm" href="${BASE}/console/#profile">${esc(L.feedbackOpenConsole)}</a>
+      </div>
+    </div>`;
+    wrap.querySelector('#fb-close').addEventListener('click', close);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    document.body.appendChild(wrap);
+    return;
+  }
+
+  wrap.innerHTML = `<div class="modal-box">
+    <h3>${esc(L.feedbackTitle)}</h3>
+    <p style="color:var(--ink-muted);font-size:0.86rem;margin:0 0 12px;">${esc(L.feedbackSub)}</p>
+    <form id="pub-fb-form">
+      <div class="form-group" style="margin-bottom:10px;">
+        <label>${bn ? 'ধরন' : 'Category'}</label>
+        <select class="select" id="pub-fb-cat">
+          <option value="improvement">${bn ? 'উন্নয়ন' : 'Improvement'}</option>
+          <option value="feature">${bn ? 'নতুন ফিচার' : 'Feature request'}</option>
+          <option value="bug">${bn ? 'বাগ রিপোর্ট' : 'Bug report'}</option>
+          <option value="other">${bn ? 'অন্যান্য' : 'Other'}</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>${bn ? 'বার্তা *' : 'Message *'}</label>
+        <textarea class="textarea" id="pub-fb-msg" required minlength="5" maxlength="1500" placeholder="${esc(L.feedbackPlaceholder)}"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="fb-cancel">${bn ? 'বাতিল' : 'Cancel'}</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="fb-send">${esc(L.feedbackSubmit)}</button>
+      </div>
+    </form>
+  </div>`;
+  wrap.querySelector('#fb-cancel').addEventListener('click', close);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector('#pub-fb-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = wrap.querySelector('#fb-send');
+    btn.disabled = true;
+    try {
+      const fbId = await submitFeedback({
+        user: state.user,
+        profile,
+        category: wrap.querySelector('#pub-fb-cat').value,
+        message: wrap.querySelector('#pub-fb-msg').value.trim(),
+      });
+      notifyWorker(state.store.workerBaseUrl, { type: 'feedback', feedbackId: fbId });
+      close();
+      showToast(L.feedbackSent, 3400);
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || 'Could not send feedback.');
+    }
+  });
+  document.body.appendChild(wrap);
 }
 
 init();

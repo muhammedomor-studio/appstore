@@ -11,15 +11,17 @@ import {
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
-  compressImageToDataUrl, compressCover1200x630, computeSha256, uploadApkViaRelay,
+  compressImageToDataUrl, compressCover1200x630, computeSha256,
+  uploadApkToWorker, notifyWorker, createTelegramLinkCode,
   getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
-  listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp,
+  listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
   listBannedPackages, banPackage, unbanPackage,
   getDeveloperProfile, getDeveloperPrivate, saveDeveloperProfile, listAllDevelopers, adminUpdateDeveloperFlags,
   createSubmission, listMySubmissions, listAllSubmissions, listSubmissionMedia,
   updateSubmissionStatus, adminApproveAndPublishSubmission, deleteSubmission,
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
+  submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
 } from '/appstore/firebase-client.js';
 
 const BASE = '/appstore';
@@ -47,12 +49,14 @@ const state = {
   priv: null,
   mySubs: [],
   myApps: [],
+  myFeedbacks: [],
   // Admin data
   allApps: [],
   allSubs: [],
   allDevs: [],
   allReports: [],
   allReviews: [],
+  allFeedbacks: [],
   bannedPkgs: [],
   queueFilter: 'all',
   tab: 'my',
@@ -61,6 +65,7 @@ const state = {
   subOg: null,
   subShots: [],
   subApkFile: null,
+  tgLinkInfo: null,
   subType: 'new',
   profAvatar: undefined,
   // Admin edit app
@@ -148,14 +153,16 @@ async function loadWorkspace() {
   if (!state.user) return;
   state.isAdmin = isAdminUser(state.user);
   state.storeConfig = await getStoreConfig().catch(() => null);
-  const [profile, priv, mySubs] = await Promise.all([
+  const [profile, priv, mySubs, myFeedbacks] = await Promise.all([
     getDeveloperProfile(state.user.uid).catch(() => null),
     getDeveloperPrivate(state.user.uid).catch(() => null),
     listMySubmissions(state.user.uid).catch(() => []),
+    listMyFeedback(state.user.uid).catch(() => []),
   ]);
   state.profile = profile;
   state.priv = priv;
   state.mySubs = mySubs || [];
+  state.myFeedbacks = myFeedbacks || [];
   try {
     const pubApps = await listPublishedApps();
     state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
@@ -163,14 +170,15 @@ async function loadWorkspace() {
 
   const hTab = getHashTab();
   if (state.isAdmin) {
-    const allowed = ['analytics', 'queue', 'apps', 'reports', 'devs', 'reviews', 'settings', 'bans'];
+    const allowed = ['analytics', 'queue', 'apps', 'reports', 'feedback', 'devs', 'reviews', 'settings', 'bans'];
     state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : 'analytics');
-    const [allApps, allSubs, allDevs, allReports, allReviews, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
+    const [allApps, allSubs, allDevs, allReports, allReviews, allFeedbacks, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
       listAllAppsAdmin().catch(() => []),
       listAllSubmissions().catch(() => []),
       listAllDevelopers().catch(() => []),
       listReportsAdmin().catch(() => []),
       listAllReviewsAdmin().catch(() => []),
+      listAllFeedbackAdmin().catch(() => []),
       listBannedPackages().catch(() => []),
       getStoreAsset('logo').catch(() => null),
       getStoreAsset('default_og').catch(() => null),
@@ -180,11 +188,12 @@ async function loadWorkspace() {
     state.allDevs = allDevs || [];
     state.allReports = allReports || [];
     state.allReviews = allReviews || [];
+    state.allFeedbacks = allFeedbacks || [];
     state.bannedPkgs = bannedPkgs || [];
     state.logoAsset = logoAsset;
     state.ogAsset = ogAsset;
   } else {
-    const allowed = ['my', 'submit', 'profile'];
+    const allowed = ['my', 'submit', 'profile', 'feedback'];
     state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : (state.profile ? 'my' : 'profile'));
   }
 }
@@ -236,9 +245,10 @@ function render() {
 function renderDeveloperConsole(root) {
   const bn = state.lang === 'bn';
   const tabs = [
-    { key: 'my', label: bn ? `আমার সাবমিশন (${state.mySubs.length})` : `My Submissions (${state.mySubs.length})` },
-    { key: 'submit', label: bn ? 'অ্যাপ সাবমিট করুন' : 'Submit App' },
-    { key: 'profile', label: bn ? 'প্রোফাইল' : 'Profile' },
+    { key: 'my', label: bn ? `সাবমিশন (${state.mySubs.length})` : `My Apps (${state.mySubs.length})` },
+    { key: 'submit', label: bn ? 'অ্যাপ সাবমিট' : 'Submit App' },
+    { key: 'profile', label: bn ? 'প্রোফাইল ও বট' : 'Profile & Bot' },
+    { key: 'feedback', label: bn ? 'ফিডব্যাক' : 'Feedback' },
   ];
   const bannedNotice = state.profile?.banned
     ? `<div class="notice notice-error" style="margin-bottom:14px;">${bn ? 'আপনার ডেভেলপার অ্যাকাউন্টটি স্থগিত করা হয়েছে।' : 'Your developer account has been suspended.'}</div>`
@@ -256,6 +266,7 @@ function renderDeveloperConsole(root) {
   const body = document.getElementById('con-body');
   if (state.tab === 'profile') renderDevProfileTab(body);
   else if (state.tab === 'submit') renderDevSubmitTab(body);
+  else if (state.tab === 'feedback') renderDevFeedbackTab(body);
   else renderDevMySubsTab(body);
 }
 
@@ -356,6 +367,10 @@ function renderDevProfileTab(body) {
           <label>WhatsApp (${bn ? 'শুধু প্রাইভেট' : 'Private only'})</label>
           <input class="input" id="pf-wa" maxlength="32" value="${esc(state.priv?.whatsapp || '')}" placeholder="8801XXXXXXXXX" />
         </div>
+        <div class="form-group">
+          <label>Telegram Username (${bn ? 'বট কানেক্টের জন্য' : 'For Telegram Bot'})</label>
+          <input class="input mono" id="pf-tg-user" maxlength="64" value="${esc(p?.telegramUsername || state.priv?.telegramUsername || '')}" placeholder="@username" />
+        </div>
         ${SOCIAL_KEYS.map((k) => `
           <div class="form-group">
             <label>${k.charAt(0).toUpperCase() + k.slice(1)} URL</label>
@@ -367,7 +382,28 @@ function renderDevProfileTab(body) {
         <button type="submit" class="btn btn-primary">${bn ? 'প্রোফাইল সেভ করুন' : 'Save Profile'}</button>
       </div>
     </form>
-  </div>`;
+  </div>
+
+  ${p ? `<div class="panel">
+    <h3 style="margin:0 0 6px;font-size:1.05rem;">${bn ? 'Telegram ডেভেলপার বট সংযোগ' : 'Telegram Developer Bot'}</h3>
+    <p class="form-hint" style="margin:0 0 12px;">${bn
+      ? 'বট কানেক্ট করলে Telegram থেকেই অ্যাপ স্ট্যাটাস, ডাউনলোড রিপোর্ট, রিভিউ অ্যালার্ট, ফিডব্যাক ও ছোট APK আপলোড ম্যানেজ করতে পারবেন। নিরাপত্তার জন্য নিচের বাটনে ট্যাপ করে ১-বারের কোড দিয়ে বটে Start চাপুন।'
+      : 'Connect your Telegram account to manage apps, stats, review alerts, feedback, and APK uploads right from Telegram using a secure one-time link.'}</p>
+    ${p.telegramLinked
+      ? `<div class="notice notice-ok" style="margin-bottom:10px;">✓ ${bn ? 'সংযুক্ত আছে:' : 'Connected:'} <strong>${esc(p.telegramUsername || 'Telegram')}</strong></div>`
+      : ''}
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <button type="button" class="btn btn-primary btn-sm" id="gen-tg-link-btn">${p.telegramLinked ? (bn ? 'নতুন লিংক কোড তৈরি করুন' : 'Reconnect Telegram') : (bn ? 'Telegram বট কানেক্ট করুন' : 'Connect Telegram Bot')}</button>
+    </div>
+    <div id="tg-link-slot" style="margin-top:10px;">
+      ${state.tgLinkInfo ? `<div class="notice notice-ok">
+        ${bn ? 'এই কোডটি ১৫ মিনিট বৈধ:' : 'Valid for 15 minutes:'} <strong class="mono">${esc(state.tgLinkInfo.code)}</strong>
+        ${state.storeConfig?.telegramBotUsername
+          ? `<div style="margin-top:8px;"><a class="btn btn-primary btn-sm" href="https://t.me/${encodeURIComponent(state.storeConfig.telegramBotUsername)}?start=${encodeURIComponent(state.tgLinkInfo.code)}" target="_blank" rel="noopener">${bn ? 'Telegram বটে খুলুন ↗' : 'Open Telegram Bot ↗'}</a></div>`
+          : `<div class="form-hint" style="margin-top:6px;">${bn ? 'বটে গিয়ে পাঠান:' : 'Send this to the bot:'} <code class="mono">/start ${esc(state.tgLinkInfo.code)}</code></div>`}
+      </div>` : ''}
+    </div>
+  </div>` : ''}`;
 
   document.getElementById('prof-avatar-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -378,6 +414,15 @@ function renderDevProfileTab(body) {
       document.getElementById('prof-avatar-preview').src = comp.dataUrl;
       document.getElementById('prof-avatar-hint').textContent = `Compressed: ${kbLabel(comp.byteSize)}`;
     } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('gen-tg-link-btn')?.addEventListener('click', async () => {
+    try {
+      const expectedUsername = document.getElementById('pf-tg-user')?.value.trim() || p?.telegramUsername || '';
+      const info = await createTelegramLinkCode({ user: state.user, profile: p, expectedUsername });
+      state.tgLinkInfo = info;
+      render();
+    } catch (err) { showToast(err.message || 'Failed to generate code.'); }
   });
 
   document.getElementById('dev-profile-form')?.addEventListener('submit', async (e) => {
@@ -396,6 +441,7 @@ function renderDevProfileTab(body) {
         avatarDataUrl: state.profAvatar !== undefined ? state.profAvatar.dataUrl : undefined,
         socialLinks,
         whatsapp: document.getElementById('pf-wa').value.trim(),
+        telegramUsername: document.getElementById('pf-tg-user').value.trim(),
       });
       state.profAvatar = undefined;
       state.profile = await getDeveloperProfile(state.user.uid);
@@ -403,6 +449,76 @@ function renderDevProfileTab(body) {
       showToast(bn ? 'প্রোফাইল সংরক্ষিত হয়েছে!' : 'Profile saved!');
       render();
     } catch (err) { showToast(err.message || 'Save failed.'); }
+  });
+}
+
+function renderDevFeedbackTab(body) {
+  const bn = state.lang === 'bn';
+  const L = t(state.lang);
+  if (!state.profile) {
+    body.innerHTML = `<div class="notice notice-warn">
+      ${esc(L.feedbackDevOnly)}
+      <button type="button" class="btn btn-primary btn-sm" id="fb-goto-prof" style="margin-left:8px;">${bn ? 'প্রোফাইল তৈরি করুন' : 'Create Profile'}</button>
+    </div>`;
+    document.getElementById('fb-goto-prof')?.addEventListener('click', () => switchTab('profile'));
+    return;
+  }
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 6px;font-size:1.15rem;">${esc(L.feedbackTitle)}</h2>
+    <p class="form-hint" style="margin:0 0 14px;">${esc(L.feedbackSub)}</p>
+    <form id="dev-fb-form">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>${bn ? 'ধরন' : 'Category'}</label>
+          <select class="select" id="dev-fb-cat">
+            <option value="improvement">${bn ? 'উন্নয়ন' : 'Improvement'}</option>
+            <option value="feature">${bn ? 'নতুন ফিচার' : 'Feature request'}</option>
+            <option value="bug">${bn ? 'বাগ রিপোর্ট' : 'Bug report'}</option>
+            <option value="other">${bn ? 'অন্যান্য' : 'Other'}</option>
+          </select>
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'আপনার মতামত *' : 'Message *'}</label>
+          <textarea class="textarea" id="dev-fb-msg" required minlength="5" maxlength="1500" placeholder="${esc(L.feedbackPlaceholder)}"></textarea>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <button type="submit" class="btn btn-primary" id="dev-fb-send">${esc(L.feedbackSubmit)}</button>
+      </div>
+    </form>
+  </div>
+  <div class="panel">
+    <h3 style="margin:0 0 8px;font-size:1.05rem;">${bn ? 'আমার পাঠানো ফিডব্যাক' : 'My Feedback History'}</h3>
+    ${state.myFeedbacks.length === 0
+      ? `<p style="color:var(--ink-muted);margin:0;">${bn ? 'এখনো কোনো ফিডব্যাক পাঠাননি।' : 'No feedback sent yet.'}</p>`
+      : state.myFeedbacks.map((f) => `<div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;font-size:0.86rem;">${esc(f.category)} · <span class="status-${f.status === 'resolved' ? 'approved' : 'pending'}">${esc(f.status)}</span></div>
+          <div style="font-size:0.88rem;margin-top:4px;">${esc(f.message)}</div>
+          ${f.adminReply ? `<div class="dev-reply-box"><strong>Admin:</strong> ${esc(f.adminReply)}</div>` : ''}
+        </div>
+      </div>`).join('')}
+  </div>`;
+
+  document.getElementById('dev-fb-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('dev-fb-send');
+    btn.disabled = true;
+    try {
+      const fbId = await submitFeedback({
+        user: state.user,
+        profile: state.profile,
+        category: document.getElementById('dev-fb-cat').value,
+        message: document.getElementById('dev-fb-msg').value.trim(),
+      });
+      notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'feedback', feedbackId: fbId });
+      state.myFeedbacks = await listMyFeedback(state.user.uid);
+      showToast(L.feedbackSent, 3400);
+      render();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || 'Could not send feedback.');
+    }
   });
 }
 
@@ -420,7 +536,7 @@ function renderDevSubmitTab(body) {
   const cats = getCategories();
   body.innerHTML = `<div class="panel">
     <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'নতুন অ্যাপ বা আপডেট সাবমিট করুন' : 'Submit New App or Update'}</h2>
-    <p class="form-hint" style="margin:0 0 14px;">${bn ? 'প্রতিটি সাবমিশন রিভিউয়ের পর (সাধারণত ৫–৬০ মিনিট) প্রকাশিত হয়।' : 'Every submission goes through review (typically 5–60 minutes) before going live.'}</p>
+    <p class="form-hint" style="margin:0 0 14px;">${bn ? 'প্রতিটি সাবমিশন রিভিউয়ের পর (সাধারণত ৫–৭ মিনিট) প্রকাশিত হয়।' : 'Every submission goes through review (typically 5–7 minutes) before going live.'}</p>
 
     <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
       <button type="button" class="btn btn-sm ${state.subType === 'new' ? 'btn-primary' : 'btn-outline'}" id="mode-new">${bn ? 'নতুন অ্যাপ' : 'New App'}</button>
@@ -465,15 +581,15 @@ function renderDevSubmitTab(body) {
         </div>
         <div class="form-group full">
           <label>${bn ? 'সরাসরি APK ফাইল আপলোড করুন (.apk)' : 'Upload APK File Directly (.apk)'}</label>
-          <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" ${state.storeConfig?.uploadEndpointUrl ? '' : ''} />
-          <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.uploadEndpointUrl
-            ? (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে এবং সাবমিটের সময় সরাসরি আপলোড হবে।' : 'Size and SHA-256 fill automatically. Uploaded directly on submit — no link needed.')
-            : (bn ? 'ডাইরেক্ট আপলোড চালু না থাকলে নিচে APK ডাউনলোড লিংক দিন।' : 'If direct upload is not configured yet, provide an APK download URL below.')}</span>
+          <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
+          <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.workerBaseUrl
+            ? (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে এবং সাবমিটের সময় সরাসরি আপলোড হবে (লিংক লাগবে না)।' : 'Size and SHA-256 auto-fill and your APK uploads directly on submit — no link needed.')
+            : (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে; আপলোড সার্ভিস চালু না থাকা পর্যন্ত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Selecting an APK auto-fills size & SHA-256; paste a direct https:// link below until direct upload is enabled.')}</span>
           <div id="sf-apk-progress"></div>
         </div>
         <div class="form-group full">
-          <label>${bn ? (state.storeConfig?.uploadEndpointUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK Download URL (https://...) *') : (state.storeConfig?.uploadEndpointUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
-          <input class="input" id="sf-url" type="url" ${state.storeConfig?.uploadEndpointUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
+          <label>${bn ? (state.storeConfig?.workerBaseUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK ডাউনলোড লিংক (https://...) *') : (state.storeConfig?.workerBaseUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
+          <input class="input" id="sf-url" type="url" ${state.storeConfig?.workerBaseUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
         </div>
         <div class="form-group">
           <label>Size (e.g. 12 MB)</label>
@@ -639,39 +755,41 @@ function renderDevSubmitTab(body) {
     let downloadUrl = document.getElementById('sf-url').value.trim();
     let releaseTag = '';
     let releaseId = 0;
+    const workerBase = state.storeConfig?.workerBaseUrl || '';
 
-    if (!state.subApkFile && !downloadUrl) {
-      return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা ডাউনলোড লিংক দিন।' : 'Please choose an .apk file or enter a download URL.');
+    if (!state.subApkFile && !/^https:\/\//i.test(downloadUrl)) {
+      return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা সঠিক https:// লিংক দিন।' : 'Please choose an .apk file or enter a valid https:// URL.');
     }
 
     const btn = document.getElementById('sub-submit-btn');
-    btn.disabled = true;
     const progSlot = document.getElementById('sf-apk-progress');
+    btn.disabled = true;
 
     try {
-      if (state.subApkFile) {
-        if (!state.storeConfig?.uploadEndpointUrl) {
-          throw new Error(bn ? 'ডাইরেক্ট APK আপলোড সার্ভিস এখনো যুক্ত করা হয়নি। আপাতত নিচে লিংক দিন।' : 'Direct APK upload endpoint is not configured yet. Please provide an APK URL.');
-        }
+      if (state.subApkFile && workerBase) {
         progSlot.innerHTML = `<div class="notice" style="margin-top:8px;">
-          <div id="up-txt">Uploading APK: 0%</div>
+          <div id="up-txt">${bn ? 'APK আপলোড হচ্ছে: 0%' : 'Uploading APK: 0%'}</div>
           <div class="progress-track"><div class="progress-fill" id="up-fill" style="width:2%;"></div></div>
         </div>`;
-        const up = await uploadApkViaRelay({
-          endpointUrl: state.storeConfig.uploadEndpointUrl,
+        const up = await uploadApkToWorker({
+          workerBaseUrl: workerBase,
           file: state.subApkFile,
           packageName: pkg,
           version: ver,
           onProgress: (pct, loaded, total) => {
             const tEl = document.getElementById('up-txt');
             const fEl = document.getElementById('up-fill');
-            if (tEl) tEl.textContent = `Uploading APK: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+            if (tEl) tEl.textContent = `${bn ? 'আপলোড হচ্ছে' : 'Uploading APK'}: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
             if (fEl) fEl.style.width = `${pct}%`;
           },
         });
         downloadUrl = up.downloadUrl;
         releaseTag = up.releaseTag || '';
         releaseId = Number(up.releaseId || 0);
+        if (up.sha256) document.getElementById('sf-sha').value = up.sha256;
+        if (up.size) document.getElementById('sf-size').value = up.size;
+      } else if (state.subApkFile && !downloadUrl) {
+        throw new Error(bn ? 'ডাইরেক্ট আপলোড চালু হয়নি। আপাতত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Direct APK upload is not enabled yet. Please paste a direct https:// APK URL.');
       }
 
       const mediaItems = [];
@@ -679,7 +797,7 @@ function renderDevSubmitTab(body) {
       if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
       state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
 
-      await createSubmission({
+      const res = await createSubmission({
         user: state.user,
         profile: state.profile,
         submissionType: state.subType,
@@ -704,6 +822,7 @@ function renderDevSubmitTab(body) {
         mediaItems,
         storeConfig: state.storeConfig,
       });
+      notifyWorker(workerBase, { type: 'submission', submissionId: res.submissionId });
       state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
       state.mySubs = await listMySubmissions(state.user.uid);
       state.tab = 'my';
@@ -723,10 +842,12 @@ function renderDevSubmitTab(body) {
 function renderAdminConsole(root) {
   const pendingCount = state.allSubs.filter((s) => s.status === 'pending' || s.status === 'flagged').length;
   const openRepCount = state.allReports.filter((r) => r.status === 'open').length;
+  const openFbCount = state.allFeedbacks.filter((f) => f.status === 'open').length;
   const tabs = [
     { key: 'analytics', label: 'Analytics' },
     { key: 'queue', label: `Queue (${pendingCount})` },
     { key: 'apps', label: `Live Apps (${state.allApps.length})` },
+    { key: 'feedback', label: `Feedback (${openFbCount})` },
     { key: 'reports', label: `Reports (${openRepCount})` },
     { key: 'devs', label: `Developers (${state.allDevs.length})` },
     { key: 'reviews', label: `Reviews (${state.allReviews.length})` },
@@ -750,6 +871,7 @@ function renderAdminConsole(root) {
   if (state.tab === 'analytics') renderAdmAnalytics(body);
   else if (state.tab === 'queue') renderAdmQueue(body);
   else if (state.tab === 'apps') renderAdmApps(body);
+  else if (state.tab === 'feedback') renderAdmFeedback(body);
   else if (state.tab === 'reports') renderAdmReports(body);
   else if (state.tab === 'devs') renderAdmDevs(body);
   else if (state.tab === 'reviews') renderAdmReviews(body);
@@ -775,7 +897,7 @@ function renderAdmAnalytics(body) {
       <div class="kpi-card"><div class="kpi-val">${state.allReviews.length}</div><div class="kpi-lbl">Total Reviews</div></div>
       <div class="kpi-card"><div class="kpi-val">${state.allDevs.length}</div><div class="kpi-lbl">Developers (${verifiedDevs} ✓)</div></div>
       <div class="kpi-card"><div class="kpi-val">${state.bannedPkgs.length}</div><div class="kpi-lbl">Banned Packages</div></div>
-      <div class="kpi-card"><div class="kpi-val">${state.storeConfig?.autoApproveEnabled !== false ? 'ON' : 'OFF'}</div><div class="kpi-lbl">Auto-Approve (${state.storeConfig?.minDelayMin ?? 5}–${state.storeConfig?.maxDelayMin ?? 60}m)</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.storeConfig?.autoApproveEnabled !== false ? 'ON' : 'OFF'}</div><div class="kpi-lbl">Auto-Approve (${state.storeConfig?.minDelayMin ?? 5}–${state.storeConfig?.maxDelayMin ?? 7}m)</div></div>
     </div>
     <div class="panel">
       <h2 style="margin:0 0 10px;font-size:1.1rem;">Top Apps</h2>
@@ -920,6 +1042,7 @@ function renderAdmApps(body) {
             <div style="font-size:0.8rem;"><span class="status-${esc(a.status)}">${esc(a.status.toUpperCase())}</span> · ${a.downloadCount || 0} completed downloads</div>
           </div>
           <div class="list-row-actions">
+            ${a.previousVersion && a.previousDownloadUrl ? `<button type="button" class="btn btn-outline btn-sm" data-rollback-app="${esc(a.packageName)}">↩ v${esc(a.previousVersion)}</button>` : ''}
             <button type="button" class="btn btn-outline btn-sm" data-edit-app="${esc(a.packageName)}">Edit</button>
             <a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">View</a>
             <button type="button" class="btn btn-outline btn-sm" data-toggle-hide="${esc(a.packageName)}">${a.status === 'published' ? 'Hide' : 'Publish'}</button>
@@ -931,6 +1054,18 @@ function renderAdmApps(body) {
   `;
   document.getElementById('new-live-app')?.addEventListener('click', () => {
     state.editingPkg = ''; state.editIcon = null; state.editOg = null; state.editShots = []; state.editExistingMedia = []; render();
+  });
+  body.querySelectorAll('[data-rollback-app]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const app = state.allApps.find((x) => x.packageName === b.dataset.rollbackApp);
+      if (!app || !confirm(`Roll back "${app.title}" to v${app.previousVersion}?`)) return;
+      try {
+        await adminRollbackApp(app);
+        showToast(`Rolled back to v${app.previousVersion}!`);
+        await loadWorkspace();
+        render();
+      } catch (err) { showToast(err.message); }
+    });
   });
   body.querySelectorAll('[data-edit-app]').forEach((b) => {
     b.addEventListener('click', async () => {
@@ -957,6 +1092,49 @@ function renderAdmApps(body) {
       showToast(`Deleted ${pkg}`);
       await loadWorkspace();
       render();
+    });
+  });
+}
+
+function renderAdmFeedback(body) {
+  body.innerHTML = `<div class="panel">
+    <h2 style="margin:0 0 10px;font-size:1.15rem;">Developer Feedback</h2>
+    ${state.allFeedbacks.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No feedback yet.</p>` : state.allFeedbacks.map((f) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(f.developerName)} <span class="mono" style="font-weight:400;font-size:0.74rem;color:var(--ink-muted);">@${esc(f.developerId)} · ${esc(f.category)} · ${esc(f.source || 'web')}</span></div>
+          <div style="font-size:0.88rem;margin:4px 0;">${esc(f.message)}</div>
+          <div style="font-size:0.78rem;color:var(--ink-muted);">Status: <strong>${esc(f.status)}</strong></div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+            <input class="input" data-fbreply="${esc(f.feedbackId)}" value="${esc(f.adminReply || '')}" placeholder="Write reply to developer..." style="flex:1;min-width:180px;padding:6px 10px;font-size:0.82rem;" />
+            <select class="select" data-fbstatus="${esc(f.feedbackId)}" style="width:auto;padding:6px 10px;font-size:0.82rem;">
+              <option value="open" ${f.status === 'open' ? 'selected' : ''}>open</option>
+              <option value="planned" ${f.status === 'planned' ? 'selected' : ''}>planned</option>
+              <option value="resolved" ${f.status === 'resolved' ? 'selected' : ''}>resolved</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" data-fbsave="${esc(f.feedbackId)}">Save</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-fbdel="${esc(f.feedbackId)}">Delete</button>
+          </div>
+        </div>
+      </div>
+    `).join('')}
+  </div>`;
+  body.querySelectorAll('[data-fbsave]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const id = b.dataset.fbsave;
+      const fb = state.allFeedbacks.find((x) => x.feedbackId === id);
+      if (!fb) return;
+      const adminReply = body.querySelector(`[data-fbreply="${id}"]`).value.trim();
+      const status = body.querySelector(`[data-fbstatus="${id}"]`).value;
+      await updateFeedbackAdmin(fb, { status, adminReply });
+      showToast('Feedback updated.');
+      await loadWorkspace(); render();
+    });
+  });
+  body.querySelectorAll('[data-fbdel]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      await deleteFeedback(b.dataset.fbdel);
+      await loadWorkspace(); render();
     });
   });
 }
@@ -1278,9 +1456,17 @@ function renderAdmSettings(body) {
           <input class="input" id="st-ghb" type="url" value="${esc(c.ghBuilderUrl || 'https://ghbuilder.web.app/')}" />
         </div>
         <div class="form-group">
-          <label>Direct APK Upload Endpoint URL (Admin only)</label>
-          <input class="input" id="st-upload-ep" type="url" value="${esc(c.uploadEndpointUrl || '')}" placeholder="https://apk-upload.yourname.workers.dev" />
-          <span class="form-hint">Zero-storage streaming relay that sends APKs straight to draft releases.</span>
+          <label>Backend Worker Base URL (Admin only)</label>
+          <input class="input" id="st-worker-url" type="url" value="${esc(c.workerBaseUrl || '')}" placeholder="https://miniappstorebd-worker.yourname.workers.dev" />
+          <span class="form-hint">Enables direct APK uploads, exact download counting & Telegram alerts.</span>
+        </div>
+        <div class="form-group">
+          <label>Telegram Bot Username</label>
+          <input class="input mono" id="st-tg-bot" value="${esc(c.telegramBotUsername || '')}" placeholder="MiniAppStoreBDBot" />
+        </div>
+        <div class="form-group">
+          <label>Telegram Broadcast Channel ID</label>
+          <input class="input mono" id="st-tg-chan" value="${esc(c.telegramChannelId || '')}" placeholder="@MiniAppStoreBD" />
         </div>
         <div class="form-group">
           <label>Owner WhatsApp</label>
@@ -1303,6 +1489,12 @@ function renderAdmSettings(body) {
         </div>
         <div class="form-group">
           <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-maint" ${c.maintenanceMode ? 'checked' : ''} /> Maintenance Mode</label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-beta" ${c.betaLabel !== false ? 'checked' : ''} /> Show "Beta" badge next to App Store name</label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-broadcast" ${c.autoBroadcastEnabled !== false ? 'checked' : ''} /> Auto-broadcast approved apps to Telegram Channel</label>
         </div>
         <div class="form-group">
           <label>Min Review Delay (minutes)</label>
@@ -1387,7 +1579,11 @@ function renderAdmSettings(body) {
         taglineEn: document.getElementById('st-tag-en').value.trim(),
         taglineBn: document.getElementById('st-tag-bn').value.trim(),
         ghBuilderUrl: document.getElementById('st-ghb').value.trim(),
-        uploadEndpointUrl: document.getElementById('st-upload-ep').value.trim(),
+        workerBaseUrl: document.getElementById('st-worker-url').value.trim(),
+        telegramBotUsername: document.getElementById('st-tg-bot').value.trim(),
+        telegramChannelId: document.getElementById('st-tg-chan').value.trim(),
+        betaLabel: document.getElementById('st-beta').checked,
+        autoBroadcastEnabled: document.getElementById('st-broadcast').checked,
         whatsapp: document.getElementById('st-wa').value.trim(),
         featuredPkg: document.getElementById('st-feat').value.trim(),
         editorsPicks: document.getElementById('st-editors').value,

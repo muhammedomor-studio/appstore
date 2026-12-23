@@ -122,7 +122,8 @@ export async function getFirebase() {
   const cfg = await res.json();
   const app = initializeApp(cfg);
   const auth = getAuth(app);
-  const db = getFirestore(app, cfg.firestoreDatabaseId);
+  const dbId = cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)' ? cfg.firestoreDatabaseId : undefined;
+  const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   cachedCtx = { app, auth, db, provider, cfg };
@@ -295,7 +296,11 @@ export async function saveStoreConfig(payload) {
     logoUrl: String(payload.logoUrl || '').trim().slice(0, 600),
     ogImageUrl: String(payload.ogImageUrl || '').trim().slice(0, 600),
     ghBuilderUrl: cleanOptionalUrl(payload.ghBuilderUrl, 300),
-    uploadEndpointUrl: cleanOptionalUrl(payload.uploadEndpointUrl, 300),
+    workerBaseUrl: cleanOptionalUrl(payload.workerBaseUrl, 300).replace(/\/+$/, ''),
+    telegramBotUsername: String(payload.telegramBotUsername || '').replace(/^@/, '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 64),
+    telegramChannelId: String(payload.telegramChannelId || '').trim().slice(0, 80),
+    autoBroadcastEnabled: payload.autoBroadcastEnabled !== false,
+    betaLabel: payload.betaLabel !== false,
     whatsapp: String(payload.whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
     categories: cleanStringList(payload.categories, 24, 40),
     featuredPkg: String(payload.featuredPkg || '').trim().toLowerCase().slice(0, 120),
@@ -567,7 +572,7 @@ export async function getDeveloperPrivate(uid) {
   }
 }
 
-export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, socialLinks, whatsapp }) {
+export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, socialLinks, whatsapp, telegramUsername }) {
   const { db, auth } = await getFirebase();
   const cleanId = String(developerId || '').trim().toLowerCase();
   if (!DEV_ID_REGEX.test(cleanId)) {
@@ -578,6 +583,8 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
     const val = cleanOptionalUrl(socialLinks?.[key] || '', 260);
     if (val) cleanSocial[key] = val;
   }
+  const cleanTg = String(telegramUsername || '').trim().replace(/^@/, '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 60);
+  const tgFormatted = cleanTg ? `@${cleanTg}` : '';
 
   const ref = doc(db, 'developers', user.uid);
   const existing = await getDoc(ref);
@@ -596,6 +603,8 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         photoUrl: cleanOptionalUrl(user.photoURL || '', 500),
         avatarDataUrl: avatarDataUrl || '',
         socialLinks: cleanSocial,
+        telegramUsername: tgFormatted,
+        telegramLinked: false,
         verified: false,
         banned: false,
         createdAt: serverTimestamp(),
@@ -609,6 +618,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         photoUrl: cleanOptionalUrl(user.photoURL || existing.data().photoUrl || '', 500),
         avatarDataUrl: avatarDataUrl !== undefined ? avatarDataUrl : (existing.data().avatarDataUrl || ''),
         socialLinks: cleanSocial,
+        telegramUsername: tgFormatted,
         updatedAt: serverTimestamp(),
       });
     }
@@ -620,6 +630,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         uid: user.uid,
         email: String(user.email || '').slice(0, 160),
         whatsapp: String(whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
+        telegramUsername: tgFormatted,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -627,6 +638,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
       await updateDoc(privRef, {
         email: String(user.email || '').slice(0, 160),
         whatsapp: String(whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
+        telegramUsername: tgFormatted,
         updatedAt: serverTimestamp(),
       });
     }
@@ -654,17 +666,17 @@ export async function computeSha256(file) {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function uploadApkViaRelay({ endpointUrl, file, packageName, version, onProgress }) {
+export async function uploadApkToWorker({ workerBaseUrl, file, packageName, version, onProgress }) {
   const { auth } = await getFirebase();
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in with Google first.');
+  const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
+  if (!base) throw new Error('Direct APK upload service is not enabled yet.');
   const idToken = await user.getIdToken();
-  const cleanUrl = cleanOptionalUrl(endpointUrl, 300);
-  if (!cleanUrl) throw new Error('Direct APK upload service is not configured yet.');
 
   return await new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', cleanUrl, true);
+    xhr.open('POST', `${base}/upload-apk`, true);
     xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
     xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
     xhr.setRequestHeader('X-Pkg', String(packageName).trim().toLowerCase());
@@ -687,6 +699,137 @@ export async function uploadApkViaRelay({ endpointUrl, file, packageName, versio
     xhr.onerror = () => reject(new Error('Network error during APK upload.'));
     xhr.send(file);
   });
+}
+
+export async function notifyWorker(workerBaseUrl, payload) {
+  try {
+    const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
+    if (!base) return;
+    const { auth } = await getFirebase();
+    const user = auth.currentUser;
+    if (!user) return;
+    const idToken = await user.getIdToken();
+    fetch(`${base}/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {}
+}
+
+// ---- Telegram One-Time Safe Linking ----
+export async function createTelegramLinkCode({ user, profile, expectedUsername = '' }) {
+  const { db, auth } = await getFirebase();
+  const code = `tg_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`.replace(/[^a-zA-Z0-9_]/g, '');
+  const expiresAtMs = Date.now() + 15 * 60 * 1000;
+  try {
+    await setDoc(doc(db, 'telegram_links', code), {
+      code,
+      uid: user.uid,
+      developerId: profile.developerId,
+      expectedUsername: String(expectedUsername || '').trim().replace(/^@/, '').slice(0, 60),
+      expiresAtMs,
+      used: false,
+      createdAt: serverTimestamp(),
+    });
+    return { code, expiresAtMs };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `telegram_links/${code}`, auth);
+  }
+}
+
+// ---- Developer-Only Feedback ----
+export async function submitFeedback({ user, profile, category = 'improvement', message }) {
+  const { db, auth } = await getFirebase();
+  if (!user) throw new Error('Please sign in first.');
+  if (!profile) throw new Error('Please create your Developer Account first.');
+  const cleanMsg = String(message || '').trim();
+  if (cleanMsg.length < 5) throw new Error('Please write at least 5 characters.');
+  const feedbackId = `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const validCat = ['bug', 'feature', 'improvement', 'other'].includes(category) ? category : 'improvement';
+  try {
+    await setDoc(doc(db, 'feedback', feedbackId), {
+      feedbackId,
+      ownerId: user.uid,
+      developerId: profile.developerId,
+      developerName: profile.displayName,
+      category: validCat,
+      message: cleanMsg.slice(0, 1500),
+      adminReply: '',
+      status: 'open',
+      source: 'web',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return feedbackId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `feedback/${feedbackId}`, auth);
+  }
+}
+
+export async function listMyFeedback(uid) {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'feedback'), where('ownerId', '==', uid)));
+    return snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllFeedbackAdmin() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'feedback'));
+    return snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'feedback', auth);
+  }
+}
+
+export async function updateFeedbackAdmin(fb, { status, adminReply }) {
+  const { db, auth } = await getFirebase();
+  try {
+    await updateDoc(doc(db, 'feedback', fb.feedbackId), {
+      status: ['open', 'planned', 'resolved'].includes(status) ? status : fb.status,
+      adminReply: String(adminReply ?? fb.adminReply ?? '').trim().slice(0, 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `feedback/${fb.feedbackId}`, auth);
+  }
+}
+
+export async function deleteFeedback(feedbackId) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'feedback', feedbackId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `feedback/${feedbackId}`, auth);
+  }
+}
+
+// ---- 1-Tap Rollback (Admin Console) ----
+export async function adminRollbackApp(app) {
+  if (!app?.previousVersion || !app?.previousDownloadUrl) {
+    throw new Error('No previous version available for rollback.');
+  }
+  const { db, auth } = await getFirebase();
+  try {
+    await updateDoc(doc(db, 'apps', app.packageName), {
+      version: app.previousVersion,
+      downloadUrl: app.previousDownloadUrl,
+      releaseTag: app.previousReleaseTag || '',
+      size: app.previousSize || app.size || '',
+      sha256: app.previousSha256 || app.sha256 || '',
+      previousVersion: '',
+      previousDownloadUrl: '',
+      previousReleaseTag: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `apps/${app.packageName}`, auth);
+  }
 }
 
 // ---- Submissions ----

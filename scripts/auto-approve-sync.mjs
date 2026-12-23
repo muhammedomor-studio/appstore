@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Scheduled Auto-Approve, Release Publish/Cleanup & Static OG Sync script.
-// Runs in GitHub Actions using built-in GITHUB_TOKEN + secret FIREBASE_SERVICE_ACCOUNT_JSON.
-// 1. Publishes draft GitHub Releases & approves clean 'pending' submissions after publishAfterMs (5-7 min).
-// 2. Automatically DELETES GitHub Releases + tags for any REJECTED submission (or banned package).
-// 3. Exports published apps & public developer profiles into static data/apps.json & data/developers.json.
+// Pure GitHub Actions Auto-Approve, APK Release Mirroring, Rejection Cleanup & Static OG Sync.
+// ZERO Cloudflare Worker & ZERO temporary storage needed!
+// Uses built-in GITHUB_TOKEN + secret FIREBASE_SERVICE_ACCOUNT_JSON.
+// 1. Auto-approves clean 'pending' submissions after publishAfterMs (5-7 min).
+// 2. Mirrors external APK URLs directly into muhammedomor-studio/appstore GitHub Releases (≤100 MB, https only).
+// 3. Automatically DELETES GitHub Releases + tags for any REJECTED submission (or banned package).
+// 4. Exports published apps & developer profiles to static data/apps.json & data/developers.json.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +16,19 @@ const ROOT = path.resolve(__dirname, '..');
 
 const REPO = process.env.GITHUB_REPOSITORY || 'muhammedomor-studio/appstore';
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
+const MAX_APK_BYTES = 100 * 1024 * 1024;
+
+function isSafeExternalHttpsUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (h === 'localhost' || h.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function ghApi(endpoint, method = 'GET', body = null) {
   if (!GH_TOKEN) return null;
@@ -32,11 +47,70 @@ async function ghApi(endpoint, method = 'GET', body = null) {
   return { ok: res.ok, status: res.status, data };
 }
 
+async function mirrorApkToRelease({ pkg, version, sourceUrl, title }) {
+  if (!GH_TOKEN || !sourceUrl) return null;
+  if (sourceUrl.includes(`github.com/${REPO}/releases/download/`)) return null;
+  if (!isSafeExternalHttpsUrl(sourceUrl)) return null;
+
+  const tag = `${pkg}-v${version}`;
+  const assetName = `${pkg}-v${version}.apk`;
+
+  const dlRes = await fetch(sourceUrl, { redirect: 'follow' });
+  if (!dlRes.ok) {
+    console.log(`Could not fetch APK for ${pkg} (${dlRes.status})`);
+    return null;
+  }
+  const len = Number(dlRes.headers.get('content-length') || 0);
+  if (len > MAX_APK_BYTES) {
+    console.log(`Skipping mirror for ${pkg}: exceeds 100 MB`);
+    return null;
+  }
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  if (buf.byteLength === 0 || buf.byteLength > MAX_APK_BYTES) return null;
+
+  // Create release (published only because we call this on approval!)
+  let rel = null;
+  const existing = await ghApi(`/releases/tags/${encodeURIComponent(tag)}`);
+  if (existing?.ok && existing.data?.id) {
+    rel = existing.data;
+  } else {
+    const created = await ghApi('/releases', 'POST', {
+      tag_name: tag,
+      name: `${title || pkg} v${version}`,
+      body: `App Store release for ${pkg} v${version}`,
+      draft: false,
+      prerelease: false,
+    });
+    if (!created?.ok || !created.data?.upload_url) return null;
+    rel = created.data;
+  }
+
+  const uploadUrl = rel.upload_url.replace('{?name,label}', `?name=${encodeURIComponent(assetName)}`);
+  const upRes = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${GH_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Length': String(buf.byteLength),
+    },
+    body: buf,
+  });
+  if (!upRes.ok) {
+    console.log(`Release asset upload failed for ${pkg}: HTTP ${upRes.status}`);
+    return null;
+  }
+  const asset = await upRes.json().catch(() => ({}));
+  const downloadUrl = asset.browser_download_url || `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
+  const size = `${(buf.byteLength / (1024 * 1024)).toFixed(2)} MB`;
+  console.log(`Mirrored APK to release ${tag} (${size})`);
+  return { downloadUrl, releaseTag: tag, releaseId: rel.id, size };
+}
+
 async function publishDraftRelease(releaseId, releaseTag) {
   if (!GH_TOKEN) return;
   let id = releaseId || null;
   if (!id && releaseTag) {
-    // Draft releases aren't returned by /releases/tags/:tag, so scan /releases
     const list = await ghApi('/releases?per_page=100');
     const found = Array.isArray(list?.data) ? list.data.find((r) => r.tag_name === releaseTag) : null;
     id = found?.id || null;
@@ -100,7 +174,7 @@ async function main() {
   const storeCfg = cfgSnap.exists ? cfgSnap.data() : {};
   const autoApprove = storeCfg.autoApproveEnabled !== false;
 
-  // 1) Auto-approve clean pending submissions past their 5-7 min publishAfterMs + publish draft release
+  // 1) Auto-approve clean pending submissions past publishAfterMs (5-7 min) & mirror APK to GitHub Releases
   let approvedCount = 0;
   if (autoApprove) {
     const subsSnap = await db.collection('submissions').where('status', '==', 'pending').get();
@@ -112,9 +186,7 @@ async function main() {
 
       const bannedSnap = await db.doc(`banned_packages/${pkg}`).get();
       if (bannedSnap.exists) {
-        if (sub.releaseId || sub.releaseTag) {
-          await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
-        }
+        if (sub.releaseId || sub.releaseTag) await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
         await docSnap.ref.update({
           status: 'rejected',
           releaseDeleted: true,
@@ -124,8 +196,21 @@ async function main() {
         continue;
       }
 
-      if (sub.releaseId || sub.releaseTag) {
-        await publishDraftRelease(sub.releaseId, sub.releaseTag);
+      let downloadUrl = sub.downloadUrl || '';
+      let releaseTag = sub.releaseTag || '';
+      let releaseId = Number.isInteger(sub.releaseId) ? sub.releaseId : 0;
+      let size = sub.size || '';
+
+      if (releaseId || releaseTag) {
+        await publishDraftRelease(releaseId, releaseTag);
+      } else if (downloadUrl) {
+        const mirrored = await mirrorApkToRelease({ pkg, version: sub.version, sourceUrl: downloadUrl, title: sub.title }).catch(() => null);
+        if (mirrored) {
+          downloadUrl = mirrored.downloadUrl;
+          releaseTag = mirrored.releaseTag;
+          releaseId = mirrored.releaseId;
+          size = size || mirrored.size;
+        }
       }
 
       const mediaSnap = await db.collection(`submissions/${docSnap.id}/media`).get();
@@ -156,11 +241,11 @@ async function main() {
         tags: existing.tags || [],
         version: sub.version,
         minAndroid: sub.minAndroid || 'Android 7.0+',
-        size: sub.size || '',
+        size,
         sha256: sub.sha256 || '',
-        downloadUrl: sub.downloadUrl || '',
-        releaseTag: sub.releaseTag || '',
-        releaseId: Number.isInteger(sub.releaseId) ? sub.releaseId : 0,
+        downloadUrl,
+        releaseTag,
+        releaseId,
         changelog: sub.changelog || '',
         iconUrl: sub.iconUrl || existing.iconUrl || '',
         ogImageUrl: sub.ogImageUrl || existing.ogImageUrl || '',
@@ -179,6 +264,9 @@ async function main() {
 
       await docSnap.ref.update({
         status: 'approved',
+        downloadUrl,
+        releaseTag,
+        releaseId,
         adminNote: 'Approved',
         updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
       });
@@ -186,12 +274,30 @@ async function main() {
     }
   }
 
-  // 2) Publish draft releases for manually Admin-approved submissions too
+  // 2) Automatically mirror manually Admin-approved apps (if not already in Releases) & publish drafts
   const approvedSubsSnap = await db.collection('submissions').where('status', '==', 'approved').get();
   for (const docSnap of approvedSubsSnap.docs) {
     const sub = docSnap.data();
+    const pkg = String(sub.packageName || '').toLowerCase();
     if (sub.releaseId || sub.releaseTag) {
       await publishDraftRelease(sub.releaseId, sub.releaseTag);
+    } else if (sub.downloadUrl && pkg) {
+      const mirrored = await mirrorApkToRelease({ pkg, version: sub.version, sourceUrl: sub.downloadUrl, title: sub.title }).catch(() => null);
+      if (mirrored) {
+        await docSnap.ref.update({
+          downloadUrl: mirrored.downloadUrl,
+          releaseTag: mirrored.releaseTag,
+          releaseId: mirrored.releaseId,
+          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        });
+        await db.doc(`apps/${pkg}`).update({
+          downloadUrl: mirrored.downloadUrl,
+          releaseTag: mirrored.releaseTag,
+          releaseId: mirrored.releaseId,
+          size: sub.size || mirrored.size,
+          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        }).catch(() => {});
+      }
     }
   }
 
