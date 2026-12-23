@@ -242,6 +242,18 @@ function syncChrome() {
   if (pubEl) pubEl.textContent = L.footerPublish;
   const fbEl = document.getElementById('footer-feedback-btn');
   if (fbEl) fbEl.textContent = L.footerFeedback;
+  const tgEl = document.getElementById('footer-tg-link');
+  if (tgEl) {
+    tgEl.setAttribute('aria-label', L.footerTelegram);
+    tgEl.setAttribute('title', L.footerTelegram);
+    if (state.store.telegramChannelUrl) tgEl.setAttribute('href', safeUrl(state.store.telegramChannelUrl));
+  }
+  const waEl = document.getElementById('footer-wa-link');
+  if (waEl) {
+    waEl.setAttribute('aria-label', L.footerWhatsapp);
+    waEl.setAttribute('title', L.footerWhatsapp);
+    if (state.store.whatsappGroupUrl) waEl.setAttribute('href', safeUrl(state.store.whatsappGroupUrl));
+  }
 
   renderAuthSlot();
 }
