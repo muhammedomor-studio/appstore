@@ -347,13 +347,14 @@ function renderDevProfileTab(body) {
 
       <div class="form-grid">
         <div class="form-group">
-          <label>Developer ID (@username) *</label>
-          <input class="input mono" id="pf-devid" required maxlength="40" value="${esc(p?.developerId || '')}" ${p ? 'readonly' : ''} placeholder="my_studio" />
-          <span class="form-hint">${bn ? 'ছোট হাতের অক্ষর, সংখ্যা, - বা _ (পরে পরিবর্তন হবে না)' : 'Lowercase letters, numbers, - or _ (permanent)'}</span>
+          <label>${bn ? 'ডেভেলপার আইডি (@ ছাড়া) *' : 'Developer ID (without @) *'}</label>
+          <input class="input mono" id="pf-devid" required maxlength="40" value="${esc(p?.developerId || '')}" ${p ? 'readonly' : ''} placeholder="muhammedomor369" autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <span class="form-hint">${bn ? 'ছোট হাতের ইংরেজি অক্ষর (a–z), সংখ্যা (0–9), - বা _ দিন। @ বা স্পেস দেবেন না (স্থায়ী)।' : 'Use 3–40 lowercase letters (a–z), numbers (0–9), - or _. No @ or spaces (permanent).'}</span>
+          <span class="form-hint" id="pf-devid-err" style="color:var(--danger);display:none;"></span>
         </div>
         <div class="form-group">
-          <label>${bn ? 'ডিসপ্লে নাম *' : 'Display Name *'}</label>
-          <input class="input" id="pf-name" required maxlength="60" value="${esc(p?.displayName || state.user.displayName || '')}" />
+          <label>${bn ? 'ডিসপ্লে নাম (ঐচ্ছিক)' : 'Display Name (optional)'}</label>
+          <input class="input" id="pf-name" maxlength="60" value="${esc(p?.displayName || state.user.displayName || '')}" placeholder="${bn ? 'খালি রাখলে আইডি দেখানো হবে' : 'Defaults to your Developer ID'}" />
         </div>
         <div class="form-group full">
           <label>${bn ? 'বায়ো' : 'Bio'}</label>
@@ -371,12 +372,15 @@ function renderDevProfileTab(body) {
           <label>Telegram Username (${bn ? 'বট কানেক্টের জন্য' : 'For Telegram Bot'})</label>
           <input class="input mono" id="pf-tg-user" maxlength="64" value="${esc(p?.telegramUsername || state.priv?.telegramUsername || '')}" placeholder="@username" />
         </div>
-        ${SOCIAL_KEYS.map((k) => `
+        ${SOCIAL_KEYS.map((k) => {
+          const pretty = { github: 'GitHub', youtube: 'YouTube', facebook: 'Facebook', x: 'X (Twitter)', telegram: 'Telegram', instagram: 'Instagram', linkedin: 'LinkedIn' }[k] || (k.charAt(0).toUpperCase() + k.slice(1));
+          return `
           <div class="form-group">
-            <label>${k.charAt(0).toUpperCase() + k.slice(1)} URL</label>
+            <label>${pretty} URL</label>
             <input class="input" data-social="${k}" type="url" maxlength="260" value="${esc(social[k] || '')}" placeholder="https://..." />
           </div>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
       <div style="margin-top:16px;">
         <button type="submit" class="btn btn-primary">${bn ? 'প্রোফাইল সেভ করুন' : 'Save Profile'}</button>
@@ -425,10 +429,28 @@ function renderDevProfileTab(body) {
     } catch (err) { showToast(err.message || 'Failed to generate code.'); }
   });
 
+  const devIdInp = document.getElementById('pf-devid');
+  const devIdErr = document.getElementById('pf-devid-err');
+  devIdInp?.addEventListener('input', () => {
+    if (devIdInp.readOnly) return;
+    const cleaned = devIdInp.value.trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
+    if (devIdInp.value !== cleaned) devIdInp.value = cleaned;
+    if (devIdErr) { devIdErr.style.display = 'none'; devIdErr.textContent = ''; }
+  });
+
   document.getElementById('dev-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const devId = document.getElementById('pf-devid').value.trim().toLowerCase();
-    if (!DEV_ID_REGEX.test(devId)) return showToast(bn ? 'সঠিক Developer ID দিন (৩–৪০ অক্ষর)।' : 'Invalid Developer ID (3–40 lowercase chars).');
+    const rawDevId = document.getElementById('pf-devid').value;
+    const devId = rawDevId.trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
+    document.getElementById('pf-devid').value = devId;
+    if (!DEV_ID_REGEX.test(devId)) {
+      const msg = bn
+        ? 'সঠিক Developer ID দিন: ৩–৪০ অক্ষর, শুধু ছোট হাতের a–z, সংখ্যা 0–9, - বা _ (@ বা স্পেস ছাড়া)।'
+        : 'Use 3–40 lowercase letters (a–z), numbers (0–9), - or _ (no @ or spaces).';
+      if (devIdErr) { devIdErr.textContent = msg; devIdErr.style.display = 'block'; }
+      document.getElementById('pf-devid').focus();
+      return showToast(msg);
+    }
     const socialLinks = {};
     body.querySelectorAll('[data-social]').forEach((inp) => { socialLinks[inp.dataset.social] = inp.value.trim(); });
     try {

@@ -822,19 +822,22 @@ main {
 
 .toast {
   position: fixed;
-  bottom: 74px;
+  bottom: 78px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 120;
   background: #111315;
   color: #fff;
   padding: 10px 16px;
-  border-radius: 10px;
-  font-size: 0.85rem;
+  border-radius: 12px;
+  font-size: 0.84rem;
   font-weight: 500;
+  line-height: 1.4;
   box-shadow: var(--shadow-md);
-  max-width: calc(100vw - 32px);
+  width: max-content;
+  max-width: calc(100vw - 24px);
   text-align: center;
+  pointer-events: none;
 }
 
 .footer { border-top: 1px solid var(--border); background: var(--surface); padding: 18px 0 calc(84px + env(safe-area-inset-bottom, 0)); font-size: 0.8rem; color: var(--ink-muted); }

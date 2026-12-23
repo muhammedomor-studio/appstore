@@ -574,9 +574,9 @@ export async function getDeveloperPrivate(uid) {
 
 export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, socialLinks, whatsapp, telegramUsername }) {
   const { db, auth } = await getFirebase();
-  const cleanId = String(developerId || '').trim().toLowerCase();
+  const cleanId = String(developerId || '').trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
   if (!DEV_ID_REGEX.test(cleanId)) {
-    throw new Error('Developer ID must be 3–40 chars (lowercase letters, numbers, - or _).');
+    throw new Error('Developer ID must be 3–40 chars (lowercase letters, numbers, - or _ — no @ or spaces).');
   }
   const cleanSocial = {};
   for (const key of SOCIAL_KEYS) {
@@ -597,7 +597,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
       await setDoc(ref, {
         uid: user.uid,
         developerId: cleanId,
-        displayName: String(displayName || user.displayName || cleanId).trim().slice(0, 60),
+        displayName: String(displayName || user.displayName || cleanId).trim().slice(0, 60) || cleanId,
         bio: String(bio || '').trim().slice(0, 400),
         website: cleanOptionalUrl(website, 250),
         photoUrl: cleanOptionalUrl(user.photoURL || '', 500),
@@ -612,7 +612,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
       });
     } else {
       await updateDoc(ref, {
-        displayName: String(displayName || existing.data().displayName).trim().slice(0, 60),
+        displayName: String(displayName || existing.data().displayName || cleanId).trim().slice(0, 60) || cleanId,
         bio: String(bio || '').trim().slice(0, 400),
         website: cleanOptionalUrl(website, 250),
         photoUrl: cleanOptionalUrl(user.photoURL || existing.data().photoUrl || '', 500),
