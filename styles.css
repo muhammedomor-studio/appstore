@@ -628,15 +628,15 @@ main {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  background: var(--verified);
-  color: #fff;
-  font-size: 0.65rem;
-  font-weight: 700;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
+  vertical-align: -2px;
+  line-height: 0;
 }
+.verified-mark svg { width: 100%; height: 100%; display: block; }
+.app-card-dev .verified-mark { width: 13px; height: 13px; vertical-align: -2px; }
+.dev-hero-card .verified-mark { width: 16px; height: 16px; }
 
 .detail-stats {
   display: grid;
@@ -1127,3 +1127,72 @@ html.theme-vt-light::view-transition-new(root) { z-index: 1; }
   .brand { font-size: 0.84rem; }
   .beta-badge { font-size: 0.52rem; padding: 2px 3px; }
 }
+
+/* ---- Action Loading Overlay (Submit / Save / Upload) ---- */
+@keyframes busySpin {
+  to { transform: rotate(360deg); }
+}
+.busy-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(15, 17, 21, 0.58);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.busy-card {
+  width: 100%;
+  max-width: 310px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 24px 20px;
+  text-align: center;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.busy-spinner {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 3.5px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: busySpin 0.8s linear infinite;
+}
+.busy-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.busy-sub {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+.busy-progress {
+  width: 100%;
+  margin-top: 4px;
+}
+.busy-progress .progress-track {
+  height: 7px;
+  background: var(--surface-muted);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.busy-progress .progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+

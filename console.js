@@ -4,10 +4,10 @@
 //   Reports, Developers Verified/Ban, Reviews moderation, Branding/Logo/OG upload, Settings, Blocked Keywords, Terms/Privacy, Banned Packages)
 
 import {
-  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated,
+  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=6';
+} from '/appstore/i18n.js?v=8';
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
@@ -93,6 +93,60 @@ function showToast(msg, ms = 2800) {
   el.textContent = msg;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), ms);
+}
+
+function showBusy(title, sub = '', progress = null) {
+  let el = document.getElementById('busy-overlay');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'busy-overlay';
+    el.className = 'busy-overlay';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML = `<div class="busy-card">
+      <div class="busy-spinner" aria-hidden="true"></div>
+      <p class="busy-title" id="busy-title"></p>
+      <p class="busy-sub" id="busy-sub"></p>
+      <div class="busy-progress" id="busy-prog" style="display:none;">
+        <div class="progress-track"><div class="progress-fill" id="busy-fill" style="width:0%;"></div></div>
+      </div>
+    </div>`;
+    document.body.appendChild(el);
+  }
+  updateBusy({ title, sub, progress });
+}
+
+function updateBusy({ title, sub, progress } = {}) {
+  const tEl = document.getElementById('busy-title');
+  const sEl = document.getElementById('busy-sub');
+  const pEl = document.getElementById('busy-prog');
+  const fEl = document.getElementById('busy-fill');
+  if (tEl && title !== undefined) tEl.textContent = title;
+  if (sEl && sub !== undefined) {
+    sEl.textContent = sub;
+    sEl.style.display = sub ? 'block' : 'none';
+  }
+  if (pEl && fEl && progress !== undefined) {
+    if (progress === null) {
+      pEl.style.display = 'none';
+    } else {
+      pEl.style.display = 'block';
+      fEl.style.width = `${Math.max(2, Math.min(100, Number(progress) || 0))}%`;
+    }
+  }
+}
+
+function hideBusy() {
+  document.getElementById('busy-overlay')?.remove();
+}
+
+async function withBusy(title, sub, fn) {
+  showBusy(title, sub);
+  try {
+    return await fn();
+  } finally {
+    hideBusy();
+  }
 }
 
 function kbLabel(bytes) {
@@ -309,10 +363,16 @@ function renderDevMySubsTab(body) {
   body.querySelectorAll('[data-del-mysub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm(bn ? 'এই সাবমিশনটি মুছবেন?' : 'Delete this pending submission?')) return;
-      await deleteSubmission(btn.dataset.delMysub);
-      state.mySubs = await listMySubmissions(state.user.uid);
-      showToast(bn ? 'মুছে ফেলা হয়েছে।' : 'Deleted.');
-      render();
+      try {
+        await withBusy(bn ? 'মুছে ফেলা হচ্ছে...' : 'Deleting submission...', '', async () => {
+          await deleteSubmission(btn.dataset.delMysub);
+          state.mySubs = await listMySubmissions(state.user.uid);
+        });
+        showToast(bn ? 'মুছে ফেলা হয়েছে।' : 'Deleted.');
+        render();
+      } catch (err) {
+        showToast(err.message || 'Delete failed.');
+      }
     });
   });
 }
@@ -423,7 +483,11 @@ function renderDevProfileTab(body) {
   document.getElementById('gen-tg-link-btn')?.addEventListener('click', async () => {
     try {
       const expectedUsername = document.getElementById('pf-tg-user')?.value.trim() || p?.telegramUsername || '';
-      const info = await createTelegramLinkCode({ user: state.user, profile: p, expectedUsername });
+      const info = await withBusy(
+        bn ? 'বট কোড তৈরি হচ্ছে...' : 'Generating bot link code...',
+        bn ? 'একটু অপেক্ষা করুন' : 'Please wait a moment',
+        () => createTelegramLinkCode({ user: state.user, profile: p, expectedUsername })
+      );
       state.tgLinkInfo = info;
       render();
     } catch (err) { showToast(err.message || 'Failed to generate code.'); }
@@ -454,20 +518,26 @@ function renderDevProfileTab(body) {
     const socialLinks = {};
     body.querySelectorAll('[data-social]').forEach((inp) => { socialLinks[inp.dataset.social] = inp.value.trim(); });
     try {
-      await saveDeveloperProfile({
-        user: state.user,
-        developerId: devId,
-        displayName: document.getElementById('pf-name').value.trim(),
-        bio: document.getElementById('pf-bio').value.trim(),
-        website: document.getElementById('pf-web').value.trim(),
-        avatarDataUrl: state.profAvatar !== undefined ? state.profAvatar.dataUrl : undefined,
-        socialLinks,
-        whatsapp: document.getElementById('pf-wa').value.trim(),
-        telegramUsername: document.getElementById('pf-tg-user').value.trim(),
-      });
-      state.profAvatar = undefined;
-      state.profile = await getDeveloperProfile(state.user.uid);
-      state.priv = await getDeveloperPrivate(state.user.uid);
+      await withBusy(
+        bn ? 'প্রোফাইল সংরক্ষণ হচ্ছে...' : 'Saving profile...',
+        bn ? 'একটু অপেক্ষা করুন' : 'Please wait a moment',
+        async () => {
+          await saveDeveloperProfile({
+            user: state.user,
+            developerId: devId,
+            displayName: document.getElementById('pf-name').value.trim(),
+            bio: document.getElementById('pf-bio').value.trim(),
+            website: document.getElementById('pf-web').value.trim(),
+            avatarDataUrl: state.profAvatar !== undefined ? state.profAvatar.dataUrl : undefined,
+            socialLinks,
+            whatsapp: document.getElementById('pf-wa').value.trim(),
+            telegramUsername: document.getElementById('pf-tg-user').value.trim(),
+          });
+          state.profAvatar = undefined;
+          state.profile = await getDeveloperProfile(state.user.uid);
+          state.priv = await getDeveloperPrivate(state.user.uid);
+        }
+      );
       showToast(bn ? 'প্রোফাইল সংরক্ষিত হয়েছে!' : 'Profile saved!');
       render();
     } catch (err) { showToast(err.message || 'Save failed.'); }
@@ -527,14 +597,20 @@ function renderDevFeedbackTab(body) {
     const btn = document.getElementById('dev-fb-send');
     btn.disabled = true;
     try {
-      const fbId = await submitFeedback({
-        user: state.user,
-        profile: state.profile,
-        category: document.getElementById('dev-fb-cat').value,
-        message: document.getElementById('dev-fb-msg').value.trim(),
-      });
-      notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'feedback', feedbackId: fbId });
-      state.myFeedbacks = await listMyFeedback(state.user.uid);
+      await withBusy(
+        bn ? 'ফিডব্যাক পাঠানো হচ্ছে...' : 'Sending feedback...',
+        bn ? 'একটু অপেক্ষা করুন' : 'Please wait a moment',
+        async () => {
+          const fbId = await submitFeedback({
+            user: state.user,
+            profile: state.profile,
+            category: document.getElementById('dev-fb-cat').value,
+            message: document.getElementById('dev-fb-msg').value.trim(),
+          });
+          notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'feedback', feedbackId: fbId });
+          state.myFeedbacks = await listMyFeedback(state.user.uid);
+        }
+      );
       showToast(L.feedbackSent, 3400);
       render();
     } catch (err) {
@@ -786,6 +862,13 @@ function renderDevSubmitTab(body) {
     const btn = document.getElementById('sub-submit-btn');
     const progSlot = document.getElementById('sf-apk-progress');
     btn.disabled = true;
+    showBusy(
+      bn ? 'অ্যাপ সাবমিট হচ্ছে...' : 'Submitting app...',
+      state.subApkFile && workerBase
+        ? (bn ? 'APK আপলোডের প্রস্তুতি নেওয়া হচ্ছে...' : 'Preparing APK upload...')
+        : (bn ? 'দয়া করে পেজ বন্ধ করবেন না' : 'Please do not close this page'),
+      state.subApkFile && workerBase ? 2 : null
+    );
 
     try {
       if (state.subApkFile && workerBase) {
@@ -799,10 +882,16 @@ function renderDevSubmitTab(body) {
           packageName: pkg,
           version: ver,
           onProgress: (pct, loaded, total) => {
+            const label = `${bn ? 'আপলোড হচ্ছে' : 'Uploading APK'}: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
             const tEl = document.getElementById('up-txt');
             const fEl = document.getElementById('up-fill');
-            if (tEl) tEl.textContent = `${bn ? 'আপলোড হচ্ছে' : 'Uploading APK'}: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+            if (tEl) tEl.textContent = label;
             if (fEl) fEl.style.width = `${pct}%`;
+            updateBusy({
+              title: bn ? 'APK আপলোড হচ্ছে...' : 'Uploading APK...',
+              sub: label,
+              progress: pct,
+            });
           },
         });
         downloadUrl = up.downloadUrl;
@@ -813,6 +902,12 @@ function renderDevSubmitTab(body) {
       } else if (state.subApkFile && !downloadUrl) {
         throw new Error(bn ? 'ডাইরেক্ট আপলোড চালু হয়নি। আপাতত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Direct APK upload is not enabled yet. Please paste a direct https:// APK URL.');
       }
+
+      updateBusy({
+        title: bn ? 'অ্যাপ রিভিউতে পাঠানো হচ্ছে...' : 'Submitting for review...',
+        sub: bn ? 'ছবি ও তথ্য সংরক্ষণ করা হচ্ছে, একটু অপেক্ষা করুন' : 'Saving images and app details, please wait',
+        progress: null,
+      });
 
       const mediaItems = [];
       if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
@@ -847,10 +942,12 @@ function renderDevSubmitTab(body) {
       notifyWorker(workerBase, { type: 'submission', submissionId: res.submissionId });
       state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
       state.mySubs = await listMySubmissions(state.user.uid);
+      hideBusy();
       state.tab = 'my';
       showToast(t(state.lang).underReviewNotice, 4000);
       render();
     } catch (err) {
+      hideBusy();
       btn.disabled = false;
       if (progSlot) progSlot.innerHTML = '';
       showToast(err.message || 'Submission failed.', 4500);
@@ -986,16 +1083,25 @@ function renderAdmQueue(body) {
       const sub = state.allSubs.find((x) => x.submissionId === btn.dataset.approveSub);
       if (!sub) return;
       btn.disabled = true;
-      await adminApproveAndPublishSubmission(sub);
-      showToast(`Approved & published ${sub.packageName}!`);
-      await loadWorkspace();
-      render();
+      try {
+        await withBusy('Approving & publishing...', sub.packageName, async () => {
+          await adminApproveAndPublishSubmission(sub);
+          await loadWorkspace();
+        });
+        showToast(`Approved & published ${sub.packageName}!`);
+        render();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message || 'Approve failed.');
+      }
     });
   });
   body.querySelectorAll('[data-hold-sub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await updateSubmissionStatus(btn.dataset.holdSub, 'flagged', 'Held for manual review');
-      await loadWorkspace();
+      await withBusy('Holding submission...', 'Updating status', async () => {
+        await updateSubmissionStatus(btn.dataset.holdSub, 'flagged', 'Held for manual review');
+        await loadWorkspace();
+      });
       render();
     });
   });
@@ -1006,10 +1112,12 @@ function renderAdmQueue(body) {
     btn.addEventListener('click', async () => {
       const sub = state.allSubs.find((x) => x.submissionId === btn.dataset.banSub);
       if (!sub || !confirm(`Ban package "${sub.packageName}" permanently and delete submission?`)) return;
-      await banPackage(sub.packageName, 'Violates store guidelines');
-      await deleteSubmission(sub.submissionId);
+      await withBusy('Banning package...', sub.packageName, async () => {
+        await banPackage(sub.packageName, 'Violates store guidelines');
+        await deleteSubmission(sub.submissionId);
+        await loadWorkspace();
+      });
       showToast(`Banned ${sub.packageName}`);
-      await loadWorkspace();
       render();
     });
   });
@@ -1040,10 +1148,12 @@ function openRejectModal(submissionId) {
   wrap.querySelector('#rej-cancel').addEventListener('click', close);
   wrap.querySelector('#rej-confirm').addEventListener('click', async () => {
     const note = [wrap.querySelector('#rej-preset').value, wrap.querySelector('#rej-note').value.trim()].filter(Boolean).join(' — ');
-    await updateSubmissionStatus(submissionId, 'rejected', note);
+    await withBusy('Rejecting submission...', 'Updating status', async () => {
+      await updateSubmissionStatus(submissionId, 'rejected', note);
+      await loadWorkspace();
+    });
     close();
     showToast('Submission rejected.');
-    await loadWorkspace();
     render();
   });
 }
@@ -1148,15 +1258,21 @@ function renderAdmFeedback(body) {
       if (!fb) return;
       const adminReply = body.querySelector(`[data-fbreply="${id}"]`).value.trim();
       const status = body.querySelector(`[data-fbstatus="${id}"]`).value;
-      await updateFeedbackAdmin(fb, { status, adminReply });
+      await withBusy('Updating feedback...', '', async () => {
+        await updateFeedbackAdmin(fb, { status, adminReply });
+        await loadWorkspace();
+      });
       showToast('Feedback updated.');
-      await loadWorkspace(); render();
+      render();
     });
   });
   body.querySelectorAll('[data-fbdel]').forEach((b) => {
     b.addEventListener('click', async () => {
-      await deleteFeedback(b.dataset.fbdel);
-      await loadWorkspace(); render();
+      await withBusy('Deleting feedback...', '', async () => {
+        await deleteFeedback(b.dataset.fbdel);
+        await loadWorkspace();
+      });
+      render();
     });
   });
 }
@@ -1296,38 +1412,40 @@ function renderAdmAppEditor(body) {
     e.preventDefault();
     const pkg = document.getElementById('af-pkg').value.trim().toLowerCase();
     try {
-      await adminSaveApp({
-        packageName: pkg,
-        ownerId: existing?.ownerId || state.user.uid,
-        developerId: document.getElementById('af-devid').value.trim().toLowerCase() || 'miniappstorebd',
-        developerName: document.getElementById('af-devname').value.trim() || 'MiniAppStoreBD',
-        title: document.getElementById('af-title').value.trim(),
-        shortDesc: document.getElementById('af-short').value.trim(),
-        fullDesc: document.getElementById('af-full').value.trim(),
-        category: document.getElementById('af-cat').value,
-        version: document.getElementById('af-ver').value.trim(),
-        minAndroid: document.getElementById('af-min').value.trim(),
-        size: document.getElementById('af-size').value.trim(),
-        sha256: document.getElementById('af-sha').value.trim(),
-        downloadUrl: document.getElementById('af-url').value.trim(),
-        changelog: document.getElementById('af-change').value.trim(),
-        iconUrl: existing?.iconUrl || '',
-        ogImageUrl: existing?.ogImageUrl || '',
-        screenshotUrls: existing?.screenshotUrls || [],
-        offline: document.getElementById('af-offline').checked,
-        noAds: document.getElementById('af-noads').checked,
-        featured: document.getElementById('af-featured').checked,
-        editorsPick: document.getElementById('af-editors').checked,
-        status: document.getElementById('af-status').value,
+      await withBusy('Saving app...', pkg, async () => {
+        await adminSaveApp({
+          packageName: pkg,
+          ownerId: existing?.ownerId || state.user.uid,
+          developerId: document.getElementById('af-devid').value.trim().toLowerCase() || 'miniappstorebd',
+          developerName: document.getElementById('af-devname').value.trim() || 'MiniAppStoreBD',
+          title: document.getElementById('af-title').value.trim(),
+          shortDesc: document.getElementById('af-short').value.trim(),
+          fullDesc: document.getElementById('af-full').value.trim(),
+          category: document.getElementById('af-cat').value,
+          version: document.getElementById('af-ver').value.trim(),
+          minAndroid: document.getElementById('af-min').value.trim(),
+          size: document.getElementById('af-size').value.trim(),
+          sha256: document.getElementById('af-sha').value.trim(),
+          downloadUrl: document.getElementById('af-url').value.trim(),
+          changelog: document.getElementById('af-change').value.trim(),
+          iconUrl: existing?.iconUrl || '',
+          ogImageUrl: existing?.ogImageUrl || '',
+          screenshotUrls: existing?.screenshotUrls || [],
+          offline: document.getElementById('af-offline').checked,
+          noAds: document.getElementById('af-noads').checked,
+          featured: document.getElementById('af-featured').checked,
+          editorsPick: document.getElementById('af-editors').checked,
+          status: document.getElementById('af-status').value,
+        });
+        if (state.editIcon) await adminSaveAppMediaItem(pkg, 'icon_0', { kind: 'icon', order: 0, ...state.editIcon });
+        if (state.editOg) await adminSaveAppMediaItem(pkg, 'og_0', { kind: 'og', order: 0, ...state.editOg });
+        for (let i = 0; i < state.editShots.length; i++) {
+          await adminSaveAppMediaItem(pkg, `shot_${Date.now().toString(36)}_${i}`, { kind: 'screenshot', order: i + 1, ...state.editShots[i] });
+        }
+        state.editingPkg = null;
+        await loadWorkspace();
       });
-      if (state.editIcon) await adminSaveAppMediaItem(pkg, 'icon_0', { kind: 'icon', order: 0, ...state.editIcon });
-      if (state.editOg) await adminSaveAppMediaItem(pkg, 'og_0', { kind: 'og', order: 0, ...state.editOg });
-      for (let i = 0; i < state.editShots.length; i++) {
-        await adminSaveAppMediaItem(pkg, `shot_${Date.now().toString(36)}_${i}`, { kind: 'screenshot', order: i + 1, ...state.editShots[i] });
-      }
-      state.editingPkg = null;
       showToast('App saved live!');
-      await loadWorkspace();
       render();
     } catch (err) { showToast(err.message); }
   });
@@ -1375,7 +1493,7 @@ function renderAdmDevs(body) {
     ${state.allDevs.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No registered developers yet.</p>` : state.allDevs.map((d) => `
       <div class="list-row">
         <div class="list-row-meta">
-          <div style="font-weight:700;">${esc(d.displayName)} ${d.verified ? '<span class="verified-mark">✓</span>' : ''} ${d.banned ? '<span class="status-banned">(BANNED)</span>' : ''}</div>
+          <div style="font-weight:700;">${esc(d.displayName)} ${d.verified ? verifiedBadgeHtml('Verified') : ''} ${d.banned ? '<span class="status-banned">(BANNED)</span>' : ''}</div>
           <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">@${esc(d.developerId)}</div>
         </div>
         <div class="list-row-actions">
@@ -1595,32 +1713,34 @@ function renderAdmSettings(body) {
   document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      await saveStoreConfig({
-        name: document.getElementById('st-name').value.trim(),
-        accountName: document.getElementById('st-acc').value.trim(),
-        taglineEn: document.getElementById('st-tag-en').value.trim(),
-        taglineBn: document.getElementById('st-tag-bn').value.trim(),
-        ghBuilderUrl: document.getElementById('st-ghb').value.trim(),
-        workerBaseUrl: document.getElementById('st-worker-url').value.trim(),
-        telegramBotUsername: document.getElementById('st-tg-bot').value.trim(),
-        telegramChannelId: document.getElementById('st-tg-chan').value.trim(),
-        betaLabel: document.getElementById('st-beta').checked,
-        autoBroadcastEnabled: document.getElementById('st-broadcast').checked,
-        whatsapp: document.getElementById('st-wa').value.trim(),
-        featuredPkg: document.getElementById('st-feat').value.trim(),
-        editorsPicks: document.getElementById('st-editors').value,
-        categories: document.getElementById('st-cats').value,
-        autoApproveEnabled: document.getElementById('st-auto').checked,
-        maintenanceMode: document.getElementById('st-maint').checked,
-        minDelayMin: document.getElementById('st-min').value,
-        maxDelayMin: document.getElementById('st-max').value,
-        blockedKeywords: document.getElementById('st-kw').value,
-        termsEn: document.getElementById('st-terms-en').value,
-        termsBn: document.getElementById('st-terms-bn').value,
-        privacyEn: document.getElementById('st-priv-en').value,
-        privacyBn: document.getElementById('st-priv-bn').value,
+      await withBusy('Saving settings...', 'Updating store configuration', async () => {
+        await saveStoreConfig({
+          name: document.getElementById('st-name').value.trim(),
+          accountName: document.getElementById('st-acc').value.trim(),
+          taglineEn: document.getElementById('st-tag-en').value.trim(),
+          taglineBn: document.getElementById('st-tag-bn').value.trim(),
+          ghBuilderUrl: document.getElementById('st-ghb').value.trim(),
+          workerBaseUrl: document.getElementById('st-worker-url').value.trim(),
+          telegramBotUsername: document.getElementById('st-tg-bot').value.trim(),
+          telegramChannelId: document.getElementById('st-tg-chan').value.trim(),
+          betaLabel: document.getElementById('st-beta').checked,
+          autoBroadcastEnabled: document.getElementById('st-broadcast').checked,
+          whatsapp: document.getElementById('st-wa').value.trim(),
+          featuredPkg: document.getElementById('st-feat').value.trim(),
+          editorsPicks: document.getElementById('st-editors').value,
+          categories: document.getElementById('st-cats').value,
+          autoApproveEnabled: document.getElementById('st-auto').checked,
+          maintenanceMode: document.getElementById('st-maint').checked,
+          minDelayMin: document.getElementById('st-min').value,
+          maxDelayMin: document.getElementById('st-max').value,
+          blockedKeywords: document.getElementById('st-kw').value,
+          termsEn: document.getElementById('st-terms-en').value,
+          termsBn: document.getElementById('st-terms-bn').value,
+          privacyEn: document.getElementById('st-priv-en').value,
+          privacyBn: document.getElementById('st-priv-bn').value,
+        });
+        state.storeConfig = await getStoreConfig();
       });
-      state.storeConfig = await getStoreConfig();
       showToast('Settings saved live!');
     } catch (err) { showToast(err.message); }
   });

@@ -6,10 +6,10 @@
 // Publish guide (/publish/), Bilingual EN/BN, Dark/Light mode, PWA service worker.
 
 import {
-  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated,
+  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=6';
+} from '/appstore/i18n.js?v=8';
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
   getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia,
@@ -580,7 +580,7 @@ function renderAppCard(app) {
       <img class="app-icon" data-app-icon="${esc(app.packageName)}" src="${esc(icon)}" alt="${esc(app.title)}" loading="lazy" />
       <div class="app-card-info">
         <h3 class="app-card-title">${esc(app.title)}</h3>
-        <p class="app-card-dev">${esc(app.developerName)} ${verified ? '<span class="verified-mark" title="Verified">✓</span>' : ''}</p>
+        <p class="app-card-dev">${esc(app.developerName)} ${verified ? verifiedBadgeHtml('Verified') : ''}</p>
       </div>
     </div>
     <p class="app-card-desc">${esc(app.shortDesc)}</p>
@@ -865,7 +865,7 @@ async function renderAppDetail(pkg) {
         <div class="detail-title-block" style="flex:1;">
           <h1>${esc(app.title)}</h1>
           ${devHref
-            ? `<a class="detail-dev" href="${devHref}" data-nav="${devHref}">${esc(app.developerName)} ${verified ? '<span class="verified-mark" title="Verified">✓</span>' : ''}</a>`
+            ? `<a class="detail-dev" href="${devHref}" data-nav="${devHref}">${esc(app.developerName)} ${verified ? verifiedBadgeHtml('Verified') : ''}</a>`
             : `<span class="detail-dev">${esc(app.developerName)}</span>`}
           <p class="detail-pkg">${esc(app.packageName)}</p>
         </div>
@@ -1235,7 +1235,7 @@ async function renderDeveloperProfile(devId) {
       <div style="flex:1;min-width:200px;">
         <h1 style="margin:0;display:flex;align-items:center;gap:6px;font-size:clamp(1.3rem,4vw,1.8rem);">
           ${esc(dev.displayName)}
-          ${dev.verified ? `<span class="verified-mark" title="${esc(L.verifiedDev)}">✓</span>` : ''}
+          ${dev.verified ? verifiedBadgeHtml(L.verifiedDev) : ''}
         </h1>
         <p class="mono" style="margin:2px 0 8px;color:var(--ink-muted);">@${esc(dev.developerId)}</p>
         ${dev.bio ? `<p style="margin:0 0 8px;color:var(--ink-secondary);max-width:60ch;">${esc(dev.bio)}</p>` : ''}
