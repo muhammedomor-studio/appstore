@@ -703,8 +703,11 @@ export async function uploadApkToWorker({
   if (!user) throw new Error('Please sign in with Google first.');
   const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
   if (!base) throw new Error('Direct APK upload service is not enabled yet.');
-  if (file.size > 95 * 1024 * 1024) {
-    throw new Error('APK is over 95 MB. Direct upload supports up to 95 MB — for bigger APKs, please paste a direct https:// APK URL (e.g. GitHub Releases).');
+  const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+  const SINGLE_STREAM_LIMIT = 90 * 1024 * 1024;
+  const CHUNK_BYTES = 45 * 1024 * 1024;
+  if (file.size > MAX_TOTAL_BYTES) {
+    throw new Error('APK is over 200 MB. Direct upload supports up to 200 MB — for bigger APKs, please paste a direct https:// APK URL.');
   }
   // Fast 4-byte ZIP/APK magic check before sending anything over mobile data
   try {
@@ -716,41 +719,31 @@ export async function uploadApkToWorker({
     if (err.message?.includes('not a valid Android APK')) throw err;
   }
 
-  const attemptUpload = async () => {
-    if (signal?.aborted) throw new Error('Upload cancelled.');
+  const xhrSend = async ({ url, body, headers, onXhrProgress }) => {
+    if (signal?.aborted) {
+      const e = new Error('Upload cancelled.');
+      e.cancelled = true;
+      throw e;
+    }
     const idToken = await user.getIdToken(true).catch(() => user.getIdToken());
-    const startMs = Date.now();
     return await new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const onAbort = () => { try { xhr.abort(); } catch {} };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
       const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
 
-      xhr.open('POST', `${base}/upload-apk`, true);
-      xhr.timeout = 10 * 60 * 1000; // 10 minutes for slow mobile networks
+      xhr.open('POST', url, true);
+      xhr.timeout = 10 * 60 * 1000;
       xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
-      xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
-      xhr.setRequestHeader('X-Pkg', String(packageName).trim().toLowerCase());
-      xhr.setRequestHeader('X-Version', String(version).trim());
-      xhr.setRequestHeader('X-File-Size', String(file.size));
-      if (sha256 && /^[a-f0-9]{64}$/i.test(sha256)) {
-        xhr.setRequestHeader('X-Sha256', sha256.toLowerCase());
+      for (const [k, v] of Object.entries(headers || {})) {
+        if (v !== undefined && v !== null && v !== '') xhr.setRequestHeader(k, String(v));
       }
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && onProgress) {
-          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-          const elapsed = Math.max(0.2, (Date.now() - startMs) / 1000);
-          const bps = ev.loaded / elapsed;
-          const etaSec = bps > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / bps)) : 0;
-          onProgress(pct, ev.loaded, ev.total, bps, etaSec);
-        }
-      };
+      if (onXhrProgress) xhr.upload.onprogress = onXhrProgress;
       xhr.onload = () => {
         cleanup();
         let data = {};
         try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
-        if (xhr.status >= 200 && xhr.status < 300 && data.downloadUrl) {
-          if (onProgress) onProgress(100, file.size, file.size, 0, 0);
+        if (xhr.status >= 200 && xhr.status < 300) {
           resolve(data);
         } else {
           const err = new Error(data.error || `Upload failed (HTTP ${xhr.status}).`);
@@ -777,25 +770,126 @@ export async function uploadApkToWorker({
         err.cancelled = true;
         reject(err);
       };
-      xhr.send(file);
+      xhr.send(body);
     });
   };
 
-  let lastErr = null;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await attemptUpload();
-    } catch (err) {
-      lastErr = err;
-      if (err.cancelled || signal?.aborted || !err.retryable || attempt >= maxRetries) {
-        throw err;
+  const withRetry = async (fn) => {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        if (err.cancelled || signal?.aborted || !err.retryable || attempt >= maxRetries) {
+          throw err;
+        }
+        const waitMs = (attempt + 1) * 3000;
+        if (onRetry) onRetry(attempt + 2, maxRetries + 1, err);
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-      const waitMs = (attempt + 1) * 3000;
-      if (onRetry) onRetry(attempt + 2, maxRetries + 1, Math.round(waitMs / 1000), err);
-      await new Promise((r) => setTimeout(r, waitMs));
     }
+    throw lastErr || new Error('Upload failed.');
+  };
+
+  const cleanPkg = String(packageName).trim().toLowerCase();
+  const cleanVer = String(version).trim();
+  const validSha = sha256 && /^[a-f0-9]{64}$/i.test(sha256) ? sha256.toLowerCase() : '';
+  const startAllMs = Date.now();
+
+  // Fast single-stream upload for APKs <= 90 MB
+  if (file.size <= SINGLE_STREAM_LIMIT) {
+    return await withRetry(async () => {
+      const startMs = Date.now();
+      const data = await xhrSend({
+        url: `${base}/upload-apk`,
+        body: file,
+        headers: {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'X-Pkg': cleanPkg,
+          'X-Version': cleanVer,
+          'X-File-Size': String(file.size),
+          'X-Sha256': validSha,
+        },
+        onXhrProgress: (ev) => {
+          if (ev.lengthComputable && onProgress) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            const elapsed = Math.max(0.2, (Date.now() - startMs) / 1000);
+            const bps = ev.loaded / elapsed;
+            const etaSec = bps > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / bps)) : 0;
+            onProgress(pct, ev.loaded, ev.total, bps, etaSec);
+          }
+        },
+      });
+      if (!data.downloadUrl) throw new Error('Upload response missing download URL.');
+      if (onProgress) onProgress(100, file.size, file.size, 0, 0);
+      return data;
+    });
   }
-  throw lastErr || new Error('Upload failed.');
+
+  // Seamless chunked split-part upload for large APKs (90 MB to 200 MB)
+  const partCount = Math.ceil(file.size / CHUNK_BYTES);
+  const initData = await withRetry(() => xhrSend({
+    url: `${base}/upload-apk/init`,
+    body: JSON.stringify({ packageName: cleanPkg, version: cleanVer, totalSize: file.size, partCount }),
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  const { releaseId, releaseTag, assetPrefix } = initData;
+
+  const cleanupDraft = async () => {
+    try {
+      const idToken = await user.getIdToken().catch(() => '');
+      await fetch(`${base}/upload-apk/abort`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ packageName: cleanPkg, releaseId, releaseTag }),
+      });
+    } catch {}
+  };
+
+  try {
+    let completedBytes = 0;
+    for (let i = 0; i < partCount; i++) {
+      const start = i * CHUNK_BYTES;
+      const end = Math.min(file.size, start + CHUNK_BYTES);
+      const blob = file.slice(start, end);
+      await withRetry(() => xhrSend({
+        url: `${base}/upload-apk/chunk`,
+        body: blob,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Pkg': cleanPkg,
+          'X-Release-Id': String(releaseId),
+          'X-Part-Index': String(i),
+          'X-Asset-Prefix': assetPrefix,
+          'X-File-Size': String(blob.size),
+        },
+        onXhrProgress: (ev) => {
+          if (ev.lengthComputable && onProgress) {
+            const loadedTotal = completedBytes + ev.loaded;
+            const pct = Math.min(98, Math.round((loadedTotal / file.size) * 100));
+            const elapsed = Math.max(0.2, (Date.now() - startAllMs) / 1000);
+            const bps = loadedTotal / elapsed;
+            const etaSec = bps > 0 ? Math.max(0, Math.round((file.size - loadedTotal) / bps)) : 0;
+            onProgress(pct, loadedTotal, file.size, bps, etaSec, i + 1, partCount);
+          }
+        },
+      }));
+      completedBytes += blob.size;
+    }
+
+    const done = await withRetry(() => xhrSend({
+      url: `${base}/upload-apk/complete`,
+      body: JSON.stringify({ packageName: cleanPkg, releaseId, releaseTag, assetPrefix, partCount, sha256: validSha }),
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    if (!done.downloadUrl) throw new Error('Chunked upload completion missing download URL.');
+    if (onProgress) onProgress(100, file.size, file.size, 0, 0, partCount, partCount);
+    return done;
+  } catch (err) {
+    await cleanupDraft();
+    throw err;
+  }
 }
 
 export async function notifyWorker(workerBaseUrl, payload) {

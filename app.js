@@ -18,7 +18,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=9';
+} from '/appstore/firebase-client.js?v=10';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -71,6 +71,7 @@ const state = {
   chartSort: 'downloads',
   search: '',
   user: null,
+  myDevProfile: null,
   myRating: 0,
   lightbox: null,
 };
@@ -1648,22 +1649,27 @@ function renderSettingsPage() {
     <div>
       <div class="settings-section-title">${esc(L.settingsDeveloper)}</div>
       <div class="settings-card">
-        <a class="settings-row" href="${BASE}/publish/" data-nav="${BASE}/publish/">
-          <span class="settings-row-icon accent">🚀</span>
-          <span class="settings-row-body">
-            <span>${esc(L.footerPublish)}</span>
-            <span class="settings-row-sub">${bn ? 'ডেভেলপার আইডি খুলুন ও অ্যাপ সাবমিট করুন' : 'Create Developer ID & submit your APK'}</span>
-          </span>
-          <span class="settings-row-chev">›</span>
-        </a>
-        <a class="settings-row" href="${BASE}/console/">
-          <span class="settings-row-icon">🛠️</span>
-          <span class="settings-row-body">
-            <span>${esc(L.consoleTitle)}</span>
-            <span class="settings-row-sub">${bn ? 'অ্যাপ, প্রোফাইল ও বট ম্যানেজ করুন' : 'Manage apps, profile & bot link'}</span>
-          </span>
-          <span class="settings-row-chev">›</span>
-        </a>
+        ${(state.user && (state.myDevProfile?.developerId || isAdminUser(state.user)))
+          ? `<a class="settings-row" href="${BASE}/console/">
+              <span class="settings-row-icon accent">🛠️</span>
+              <span class="settings-row-body">
+                <span>${esc(L.consoleTitle)}</span>
+                <span class="settings-row-sub">${bn ? 'অ্যাপ, প্রোফাইল ও বট ম্যানেজ করুন' : 'Manage apps, profile & bot link'}</span>
+              </span>
+              <span class="settings-row-chev">›</span>
+            </a>`
+          : `<a class="settings-row" href="${BASE}/publish/" data-nav="${BASE}/publish/">
+              <span class="settings-row-icon accent">🚀</span>
+              <span class="settings-row-body">
+                <span>${esc(L.footerPublish)}</span>
+                <span class="settings-row-sub">${
+                  state.user
+                    ? (bn ? 'ডেভেলপার আইডি তৈরি করে অ্যাপ সাবমিট করুন' : 'Create Developer ID & submit your APK')
+                    : (bn ? 'আইডি খুলে আপনার অ্যাপ পাবলিশ করুন' : 'Sign in & create a Developer ID to publish')
+                }</span>
+              </span>
+              <span class="settings-row-chev">›</span>
+            </a>`}
         <button type="button" class="settings-row" id="set-feedback-btn">
           <span class="settings-row-icon">💬</span>
           <span class="settings-row-body">
@@ -1880,13 +1886,23 @@ async function init() {
     renderRoute();
   }
 
-  // Watch Firebase auth state for reviews & Settings account card
-  watchAuth((u) => {
+  // Watch Firebase auth state for reviews, developer status & Settings account card
+  watchAuth(async (u) => {
     state.user = u || null;
+    state.myDevProfile = null;
     state.myRating = 0;
     renderAuthSlot();
     const route = parseRoute();
     if (route.view === 'apk' || route.view === 'settings' || state.store.maintenanceMode) renderRoute();
+    if (u?.uid) {
+      try {
+        const dp = await getDeveloperProfile(u.uid);
+        if (state.user?.uid === u.uid) {
+          state.myDevProfile = dp || null;
+          if (parseRoute().view === 'settings') renderSettingsPage();
+        }
+      } catch {}
+    }
   }).catch(() => {});
 
   // Background fresh sync -> update DOM silently once ready

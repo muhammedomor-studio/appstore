@@ -22,7 +22,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=9';
+} from '/appstore/firebase-client.js?v=10';
 
 const BASE = '/appstore';
 
@@ -191,7 +191,7 @@ async function withBusy(title, sub, fn) {
 // ============================================================
 // NON-BLOCKING BACKGROUND APK UPLOAD MANAGER
 // ============================================================
-const MAX_DIRECT_APK_BYTES = 95 * 1024 * 1024;
+const MAX_DIRECT_APK_BYTES = 200 * 1024 * 1024;
 const bgJobs = new Map();
 let bgJobSeq = 0;
 let activeWakeLock = null;
@@ -352,14 +352,15 @@ async function runBgJob(job) {
       sha256: sha,
       maxRetries: 2,
       signal: ac.signal,
-      onProgress: (pct, loaded, total, bps, etaSec) => {
+      onProgress: (pct, loaded, total, bps, etaSec, partIdx, partCount) => {
         const mbDone = (loaded / 1048576).toFixed(1);
         const mbTotal = (total / 1048576).toFixed(1);
         const spd = formatSpeed(bps);
         const eta = formatEta(etaSec);
+        const partLbl = partCount > 1 ? ` · Part ${partIdx}/${partCount}` : '';
         const extra = [spd, eta].filter(Boolean).join(' · ');
         job.pct = pct;
-        job.sub = `${mbDone} / ${mbTotal} MB${extra ? ` · ${extra}` : ''}`;
+        job.sub = `${mbDone} / ${mbTotal} MB${partLbl}${extra ? ` · ${extra}` : ''}`;
         updateBgJobProgress(job);
       },
       onRetry: (attempt, total, err) => {
@@ -1381,14 +1382,14 @@ function renderDevSubmitTab(body) {
       if (hint) {
         hint.innerHTML = `<span style="color:var(--danger);font-weight:600;">${
           bn
-            ? `এই APK টি ${mb} (ডাইরেক্ট আপলোড লিমিট ৯৫ MB)। বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Release) দিন।`
-            : `This APK is ${mb} (direct upload limit is 95 MB). For larger APKs, paste a direct https:// link below (e.g. GitHub Release).`
+            ? `এই APK টি ${mb} (ডাইরেক্ট আপলোড লিমিট ২০০ MB)। বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Release) দিন।`
+            : `This APK is ${mb} (direct upload limit is 200 MB). For larger APKs, paste a direct https:// link below (e.g. GitHub Release).`
         }</span>`;
       }
       showToast(
         bn
-          ? 'APK টি ৯৫ MB এর বেশি — ডাইরেক্ট https:// লিংক ব্যবহার করুন।'
-          : 'APK exceeds 95 MB — please use a direct https:// APK URL.',
+          ? 'APK টি ২০০ MB এর বেশি — ডাইরেক্ট https:// লিংক ব্যবহার করুন।'
+          : 'APK exceeds 200 MB — please use a direct https:// APK URL.',
         5000
       );
       collectAndSaveDraft();
@@ -1430,12 +1431,12 @@ function renderDevSubmitTab(body) {
       return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা সঠিক https:// লিংক দিন।' : 'Please choose an .apk file or enter a valid https:// URL.');
     }
 
-    // Check direct-upload 95 MB cap upfront before sending any data
+    // Check direct-upload 200 MB cap upfront before sending any data
     if (state.subApkFile && workerBase && state.subApkFile.size > MAX_DIRECT_APK_BYTES) {
       const mb = (state.subApkFile.size / 1048576).toFixed(1);
       const msg = bn
-        ? `এই APK টি ${mb} MB। ডাইরেক্ট আপলোডে সর্বোচ্চ ৯৫ MB সাপোর্ট করে — বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Releases) পেস্ট করুন।`
-        : `This APK is ${mb} MB. Direct upload supports up to 95 MB — for larger APKs, paste a direct https:// APK link below (e.g. GitHub Releases).`;
+        ? `এই APK টি ${mb} MB। ডাইরেক্ট আপলোডে সর্বোচ্চ ২০০ MB সাপোর্ট করে — বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Releases) পেস্ট করুন।`
+        : `This APK is ${mb} MB. Direct upload supports up to 200 MB — for larger APKs, paste a direct https:// APK link below (e.g. GitHub Releases).`;
       if (progSlot) {
         progSlot.innerHTML = `<div class="notice notice-warn" style="margin-top:8px;">${esc(msg)}</div>`;
       }
