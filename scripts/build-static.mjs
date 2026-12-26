@@ -150,7 +150,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/appstore/styles.css?v=10" />
+  <link rel="stylesheet" href="/appstore/styles.css?v=11" />
   ${jsonLdScript}
 </head>
 <body>
@@ -205,7 +205,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js?v=10"></script>
+  <script type="module" src="/appstore/app.js?v=12"></script>
 </body>
 </html>
 `;
@@ -247,12 +247,12 @@ function buildSitemap(published, devs, siteUrl) {
     { loc: `${siteUrl}/settings/`, lastmod: today, priority: '0.5' },
     { loc: `${siteUrl}/publish/`, lastmod: today, priority: '0.7' },
     ...published.map((app) => ({
-      loc: `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`,
+      loc: `${siteUrl}/apk/${encodeURIComponent(app.packageName)}/`,
       lastmod: String(app.updatedAt || today).slice(0, 10),
       priority: '0.8',
     })),
     ...devs.map((d) => ({
-      loc: `${siteUrl}/dev/${encodeURIComponent(String(d.developerId).toLowerCase())}`,
+      loc: `${siteUrl}/dev/${encodeURIComponent(String(d.developerId).toLowerCase())}/`,
       lastmod: today,
       priority: '0.6',
     })),
@@ -338,12 +338,12 @@ function main() {
   for (const app of published) {
     const appDir = path.join(DIST, 'apk', app.packageName);
     fs.mkdirSync(appDir, { recursive: true });
-    const pageUrl = `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`;
+    const pageUrl = `${siteUrl}/apk/${encodeURIComponent(app.packageName)}/`;
     const ogImg = resolveAppOgImage(app, siteUrl, workerBase, defaultOg);
     const title = `${app.title} APK v${app.version || '1.0.0'} — ${store.name}`;
     const desc = String(app.shortDesc || app.fullDesc || `Download ${app.title} verified Android APK on App Store.`).replace(/\s+/g, ' ').trim().slice(0, 180);
     const devId = String(app.developerId || '').toLowerCase();
-    const devUrl = devId && DEV_ID_REGEX.test(devId) ? `${siteUrl}/dev/${encodeURIComponent(devId)}` : `${siteUrl}/`;
+    const devUrl = devId && DEV_ID_REGEX.test(devId) ? `${siteUrl}/dev/${encodeURIComponent(devId)}/` : `${siteUrl}/`;
     const downloadUrl = workerBase
       ? `${workerBase}/download/${encodeURIComponent(app.packageName)}`
       : (isSafeHttpsUrl(app.apkUrl) ? app.apkUrl : pageUrl);
@@ -416,7 +416,7 @@ function main() {
     const devId = String(dev.developerId).toLowerCase();
     const devDir = path.join(DIST, 'dev', devId);
     fs.mkdirSync(devDir, { recursive: true });
-    const pageUrl = `${siteUrl}/dev/${encodeURIComponent(devId)}`;
+    const pageUrl = `${siteUrl}/dev/${encodeURIComponent(devId)}/`;
     const displayName = dev.displayName || devId;
     const ogImg = resolveDevOgImage(dev, siteUrl, workerBase, defaultOg);
     const title = `${displayName} (@${devId}) — ${store.name}`;

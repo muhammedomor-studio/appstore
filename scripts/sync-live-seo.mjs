@@ -37,6 +37,34 @@ function fromFsFields(fields = {}) {
   return out;
 }
 
+async function fetchPublishedApps() {
+  // Unauthenticated GET /apps fails with HTTP 403 under Firestore rules; :runQuery filtering status=='published' succeeds.
+  const url = `${FS_BASE}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'apps' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 500,
+      },
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) throw new Error(`Firestore apps runQuery HTTP ${res.status}`);
+  const rows = await res.json();
+  return (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && r.document)
+    .map((r) => ({ id: r.document.name.split('/').pop(), ...fromFsFields(r.document.fields) }));
+}
+
 async function fetchCollection(name) {
   const docs = [];
   let pageToken = '';
@@ -110,7 +138,7 @@ async function main() {
   }
 
   try {
-    const rawApps = await fetchCollection('apps');
+    const rawApps = await fetchPublishedApps();
     const published = rawApps
       .filter((a) => String(a.status || '').toLowerCase() === 'published')
       .map((a) => ({

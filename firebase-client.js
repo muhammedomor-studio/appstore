@@ -687,39 +687,115 @@ export async function computeSha256(file) {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function uploadApkToWorker({ workerBaseUrl, file, packageName, version, onProgress }) {
+export async function uploadApkToWorker({
+  workerBaseUrl,
+  file,
+  packageName,
+  version,
+  sha256 = '',
+  maxRetries = 2,
+  signal = null,
+  onProgress,
+  onRetry,
+}) {
   const { auth } = await getFirebase();
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in with Google first.');
   const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
   if (!base) throw new Error('Direct APK upload service is not enabled yet.');
-  const idToken = await user.getIdToken();
+  if (file.size > 95 * 1024 * 1024) {
+    throw new Error('APK is over 95 MB. Direct upload supports up to 95 MB — for bigger APKs, please paste a direct https:// APK URL (e.g. GitHub Releases).');
+  }
+  // Fast 4-byte ZIP/APK magic check before sending anything over mobile data
+  try {
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (head.length < 4 || head[0] !== 0x50 || head[1] !== 0x4b || head[2] !== 0x03 || head[3] !== 0x04) {
+      throw new Error('Selected file is not a valid Android APK.');
+    }
+  } catch (err) {
+    if (err.message?.includes('not a valid Android APK')) throw err;
+  }
 
-  return await new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${base}/upload-apk`, true);
-    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
-    xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
-    xhr.setRequestHeader('X-Pkg', String(packageName).trim().toLowerCase());
-    xhr.setRequestHeader('X-Version', String(version).trim());
-    xhr.setRequestHeader('X-File-Size', String(file.size));
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)), ev.loaded, ev.total);
+  const attemptUpload = async () => {
+    if (signal?.aborted) throw new Error('Upload cancelled.');
+    const idToken = await user.getIdToken(true).catch(() => user.getIdToken());
+    const startMs = Date.now();
+    return await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const onAbort = () => { try { xhr.abort(); } catch {} };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
+
+      xhr.open('POST', `${base}/upload-apk`, true);
+      xhr.timeout = 10 * 60 * 1000; // 10 minutes for slow mobile networks
+      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+      xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+      xhr.setRequestHeader('X-Pkg', String(packageName).trim().toLowerCase());
+      xhr.setRequestHeader('X-Version', String(version).trim());
+      xhr.setRequestHeader('X-File-Size', String(file.size));
+      if (sha256 && /^[a-f0-9]{64}$/i.test(sha256)) {
+        xhr.setRequestHeader('X-Sha256', sha256.toLowerCase());
       }
-    };
-    xhr.onload = () => {
-      let data = {};
-      try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300 && data.downloadUrl) {
-        resolve(data);
-      } else {
-        reject(new Error(data.error || `Upload failed (HTTP ${xhr.status}).`));
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+          const elapsed = Math.max(0.2, (Date.now() - startMs) / 1000);
+          const bps = ev.loaded / elapsed;
+          const etaSec = bps > 0 ? Math.max(0, Math.round((ev.total - ev.loaded) / bps)) : 0;
+          onProgress(pct, ev.loaded, ev.total, bps, etaSec);
+        }
+      };
+      xhr.onload = () => {
+        cleanup();
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+        if (xhr.status >= 200 && xhr.status < 300 && data.downloadUrl) {
+          if (onProgress) onProgress(100, file.size, file.size, 0, 0);
+          resolve(data);
+        } else {
+          const err = new Error(data.error || `Upload failed (HTTP ${xhr.status}).`);
+          err.status = xhr.status;
+          err.retryable = xhr.status === 429 || xhr.status >= 500 || xhr.status === 408;
+          reject(err);
+        }
+      };
+      xhr.onerror = () => {
+        cleanup();
+        const err = new Error('Network error during APK upload.');
+        err.retryable = true;
+        reject(err);
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        const err = new Error('Upload timed out on slow connection.');
+        err.retryable = true;
+        reject(err);
+      };
+      xhr.onabort = () => {
+        cleanup();
+        const err = new Error('Upload cancelled.');
+        err.cancelled = true;
+        reject(err);
+      };
+      xhr.send(file);
+    });
+  };
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await attemptUpload();
+    } catch (err) {
+      lastErr = err;
+      if (err.cancelled || signal?.aborted || !err.retryable || attempt >= maxRetries) {
+        throw err;
       }
-    };
-    xhr.onerror = () => reject(new Error('Network error during APK upload.'));
-    xhr.send(file);
-  });
+      const waitMs = (attempt + 1) * 3000;
+      if (onRetry) onRetry(attempt + 2, maxRetries + 1, Math.round(waitMs / 1000), err);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+  throw lastErr || new Error('Upload failed.');
 }
 
 export async function notifyWorker(workerBaseUrl, payload) {

@@ -22,7 +22,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=8';
+} from '/appstore/firebase-client.js?v=9';
 
 const BASE = '/appstore';
 
@@ -186,6 +186,260 @@ async function withBusy(title, sub, fn) {
   } finally {
     hideBusy();
   }
+}
+
+// ============================================================
+// NON-BLOCKING BACKGROUND APK UPLOAD MANAGER
+// ============================================================
+const MAX_DIRECT_APK_BYTES = 95 * 1024 * 1024;
+const bgJobs = new Map();
+let bgJobSeq = 0;
+let activeWakeLock = null;
+
+function formatSpeed(bps) {
+  if (!bps || bps <= 0) return '';
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+
+function formatEta(sec) {
+  if (!sec || sec <= 0) return '';
+  if (sec < 60) return `~${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `~${m}m ${s}s` : `~${m}m`;
+}
+
+function hasActiveBgUpload() {
+  for (const j of bgJobs.values()) {
+    if (j.status === 'uploading' || j.status === 'saving' || j.status === 'preparing') return true;
+  }
+  return false;
+}
+
+async function syncWakeLock() {
+  try {
+    if (hasActiveBgUpload()) {
+      if (!activeWakeLock && navigator.wakeLock?.request) {
+        activeWakeLock = await navigator.wakeLock.request('screen');
+        activeWakeLock.addEventListener('release', () => { activeWakeLock = null; });
+      }
+    } else if (activeWakeLock) {
+      await activeWakeLock.release();
+      activeWakeLock = null;
+    }
+  } catch {}
+}
+
+if (!window.__masUploadUnloadGuard) {
+  window.__masUploadUnloadGuard = true;
+  window.addEventListener('beforeunload', (ev) => {
+    if (hasActiveBgUpload()) {
+      ev.preventDefault();
+      ev.returnValue = '';
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && hasActiveBgUpload()) syncWakeLock();
+  });
+}
+
+function renderBgUploadDock() {
+  let dock = document.getElementById('bg-upload-dock');
+  if (bgJobs.size === 0) {
+    if (dock) dock.remove();
+    return;
+  }
+  if (!dock) {
+    dock = document.createElement('div');
+    dock.id = 'bg-upload-dock';
+    dock.className = 'bg-upload-dock';
+    dock.setAttribute('role', 'status');
+    dock.setAttribute('aria-live', 'polite');
+    document.body.appendChild(dock);
+  }
+  const bn = state.lang === 'bn';
+  const jobs = [...bgJobs.values()].reverse();
+  dock.innerHTML = jobs.map((j) => {
+    const pct = Math.max(0, Math.min(100, Number(j.pct) || 0));
+    const fillCls = j.status === 'error' || j.status === 'cancelled'
+      ? ' error'
+      : j.status === 'done'
+        ? ' done'
+        : '';
+    const isBusy = j.status === 'preparing' || j.status === 'uploading' || j.status === 'saving';
+    const titleLabel = `${j.title || j.packageName} v${j.version || ''}`.trim();
+    return `
+      <div class="bg-upload-item" data-bg-job="${esc(j.id)}">
+        <div class="bg-upload-head">
+          <div class="bg-upload-title">${esc(titleLabel)}</div>
+          <span data-bg-pct="${esc(j.id)}" style="font-size:0.74rem;font-weight:700;color:var(--ink-muted);flex-shrink:0;">${j.status === 'done' ? '100%' : `${pct}%`}</span>
+        </div>
+        <div class="bg-upload-sub" data-bg-sub="${esc(j.id)}">${esc(j.sub || '')}</div>
+        <div class="bg-upload-track">
+          <div class="bg-upload-fill${fillCls}" data-bg-fill="${esc(j.id)}" style="width:${j.status === 'done' ? 100 : Math.max(2, pct)}%;"></div>
+        </div>
+        <div class="bg-upload-actions">
+          ${isBusy ? `<button type="button" class="btn btn-outline btn-sm" data-bg-cancel="${esc(j.id)}">${bn ? 'বাতিল' : 'Cancel'}</button>` : ''}
+          ${(j.status === 'error' || j.status === 'cancelled') ? `<button type="button" class="btn btn-primary btn-sm" data-bg-retry="${esc(j.id)}">${bn ? 'আবার চেষ্টা করুন' : 'Retry'}</button>` : ''}
+          ${!isBusy ? `<button type="button" class="btn btn-outline btn-sm" data-bg-dismiss="${esc(j.id)}">${bn ? 'বন্ধ করুন' : 'Dismiss'}</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('<hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />');
+
+  dock.querySelectorAll('[data-bg-cancel]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const job = bgJobs.get(b.dataset.bgCancel);
+      if (job?.controller) job.controller.abort();
+    });
+  });
+  dock.querySelectorAll('[data-bg-retry]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const job = bgJobs.get(b.dataset.bgRetry);
+      if (job) runBgJob(job);
+    });
+  });
+  dock.querySelectorAll('[data-bg-dismiss]').forEach((b) => {
+    b.addEventListener('click', () => {
+      bgJobs.delete(b.dataset.bgDismiss);
+      renderBgUploadDock();
+      syncWakeLock();
+    });
+  });
+}
+
+function updateBgJobProgress(job) {
+  const dock = document.getElementById('bg-upload-dock');
+  if (!dock) { renderBgUploadDock(); return; }
+  const pctEl = dock.querySelector(`[data-bg-pct="${job.id}"]`);
+  const subEl = dock.querySelector(`[data-bg-sub="${job.id}"]`);
+  const fillEl = dock.querySelector(`[data-bg-fill="${job.id}"]`);
+  if (!pctEl || !subEl || !fillEl) { renderBgUploadDock(); return; }
+  const pct = Math.max(0, Math.min(100, Number(job.pct) || 0));
+  pctEl.textContent = `${pct}%`;
+  subEl.textContent = job.sub || '';
+  fillEl.style.width = `${Math.max(2, pct)}%`;
+}
+
+async function runBgJob(job) {
+  const bn = job.bn;
+  const ac = new AbortController();
+  job.controller = ac;
+  job.status = 'preparing';
+  job.pct = 2;
+  job.sub = bn ? 'আপলোড প্রস্তুত হচ্ছে... (অন্য ট্যাবে যেতে পারেন)' : 'Preparing upload... (you can switch tabs)';
+  renderBgUploadDock();
+  syncWakeLock();
+
+  try {
+    let sha = job.payload.sha256 || '';
+    if (!sha && job.file.size <= 50 * 1024 * 1024) {
+      try {
+        sha = await computeSha256(job.file);
+        job.payload.sha256 = sha;
+      } catch {}
+    }
+
+    job.status = 'uploading';
+    renderBgUploadDock();
+
+    const up = await uploadApkToWorker({
+      workerBaseUrl: job.workerBase,
+      file: job.file,
+      packageName: job.payload.packageName,
+      version: job.payload.version,
+      sha256: sha,
+      maxRetries: 2,
+      signal: ac.signal,
+      onProgress: (pct, loaded, total, bps, etaSec) => {
+        const mbDone = (loaded / 1048576).toFixed(1);
+        const mbTotal = (total / 1048576).toFixed(1);
+        const spd = formatSpeed(bps);
+        const eta = formatEta(etaSec);
+        const extra = [spd, eta].filter(Boolean).join(' · ');
+        job.pct = pct;
+        job.sub = `${mbDone} / ${mbTotal} MB${extra ? ` · ${extra}` : ''}`;
+        updateBgJobProgress(job);
+      },
+      onRetry: (attempt, total, err) => {
+        job.sub = bn
+          ? `নেটওয়ার্ক সমস্যা, আবার চেষ্টা হচ্ছে (${attempt}/${total})...`
+          : `Network issue, retrying (${attempt}/${total})...`;
+        if (err?.message && attempt === total) job.sub = err.message;
+        updateBgJobProgress(job);
+      },
+    });
+
+    job.status = 'saving';
+    job.pct = 99;
+    job.sub = bn ? 'রিভিউতে পাঠানো হচ্ছে...' : 'Saving and submitting for review...';
+    renderBgUploadDock();
+
+    const res = await createSubmission({
+      ...job.payload,
+      downloadUrl: up.downloadUrl,
+      releaseTag: up.releaseTag || '',
+      releaseId: Number(up.releaseId || 0),
+      sha256: up.sha256 || job.payload.sha256 || '',
+      size: up.size || job.payload.size || `${(job.file.size / 1048576).toFixed(2)} MB`,
+      mediaItems: job.mediaItems,
+    });
+    notifyWorker(job.workerBase, { type: 'submission', submissionId: res.submissionId });
+    clearSubmitDraft();
+    job.status = 'done';
+    job.pct = 100;
+    job.sub = bn ? 'সফলভাবে সাবমিট হয়েছে — রিভিউর জন্য অপেক্ষমান।' : 'Submitted successfully — waiting for review.';
+    job.controller = null;
+    renderBgUploadDock();
+    syncWakeLock();
+
+    if (state.user?.uid) {
+      try {
+        state.mySubs = await listMySubmissions(state.user.uid);
+        if (state.tab === 'my') render();
+      } catch {}
+    }
+    showToast(t(state.lang).underReviewNotice, 4500);
+  } catch (err) {
+    const cancelled = Boolean(err?.cancelled || ac.signal.aborted);
+    job.status = cancelled ? 'cancelled' : 'error';
+    job.controller = null;
+    job.sub = cancelled
+      ? (bn ? 'আপলোড বাতিল হয়েছে। আবার চেষ্টা করতে Retry চাপুন।' : 'Upload cancelled. Tap Retry to resume.')
+      : (err?.message || (bn ? 'আপলোড ব্যর্থ হয়েছে। Retry চাপুন।' : 'Upload failed. Tap Retry.'));
+    renderBgUploadDock();
+    syncWakeLock();
+    showToast(job.sub, 5000);
+  }
+}
+
+function startBackgroundAppSubmit({ file, payload, mediaItems, workerBase, bn }) {
+  const id = `job_${Date.now()}_${++bgJobSeq}`;
+  const job = {
+    id,
+    title: payload.title || payload.packageName,
+    packageName: payload.packageName,
+    version: payload.version,
+    file,
+    payload,
+    mediaItems,
+    workerBase,
+    bn,
+    status: 'preparing',
+    pct: 0,
+    sub: '',
+    controller: null,
+  };
+  bgJobs.set(id, job);
+  renderBgUploadDock();
+  showToast(
+    bn
+      ? 'ব্যাকগ্রাউন্ডে APK আপলোড শুরু হয়েছে — আপনি অন্য ট্যাবে যেতে পারেন।'
+      : 'APK upload started in background — you can switch tabs.',
+    4000
+  );
+  runBgJob(job);
 }
 
 function kbLabel(bytes) {
@@ -492,11 +746,8 @@ function renderDevProfileTab(body) {
   const coverSrc = state.profCover !== undefined
     ? (state.profCover?.dataUrl || '')
     : (p?.coverDataUrl || '');
-  const liveUrl = p?.developerId ? `${BASE}/dev/${encodeURIComponent(p.developerId)}` : '';
-  const workerBase = String(state.storeConfig?.workerBaseUrl || '').trim().replace(/\/+$/, '');
-  const shareUrl = p?.developerId
-    ? (workerBase ? `${workerBase}/og/dev/${encodeURIComponent(p.developerId)}` : `https://omor.is-a.dev${liveUrl}`)
-    : '';
+  const liveUrl = p?.developerId ? `${BASE}/dev/${encodeURIComponent(p.developerId)}/` : '';
+  const shareUrl = p?.developerId ? `https://omor.is-a.dev${liveUrl}` : '';
   const pubApps = (state.myApps || []).filter((a) => a.status === 'published');
   let earliestMs = Infinity;
   for (const a of pubApps) {
@@ -728,6 +979,7 @@ function renderDevProfileTab(body) {
           state.profCover = undefined;
           state.profile = await getDeveloperProfile(state.user.uid);
           state.priv = await getDeveloperPrivate(state.user.uid);
+          notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'seo_rebuild' });
         }
       );
       showToast(bn ? 'প্রোফাইল সংরক্ষিত হয়েছে!' : 'Profile saved!');
@@ -1121,9 +1373,37 @@ function renderDevSubmitTab(body) {
       e.target.value = '';
       return showToast(bn ? 'শুধুমাত্র .apk ফাইল সিলেক্ট করুন।' : 'Please select an .apk file.');
     }
-    const mb = `${(f.size / (1024 * 1024)).toFixed(2)} MB`;
+    const mbNum = f.size / (1024 * 1024);
+    const mb = `${mbNum.toFixed(2)} MB`;
     const sizeInp = document.getElementById('sf-size');
     if (sizeInp) sizeInp.value = mb;
+    if (f.size > MAX_DIRECT_APK_BYTES) {
+      if (hint) {
+        hint.innerHTML = `<span style="color:var(--danger);font-weight:600;">${
+          bn
+            ? `এই APK টি ${mb} (ডাইরেক্ট আপলোড লিমিট ৯৫ MB)। বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Release) দিন।`
+            : `This APK is ${mb} (direct upload limit is 95 MB). For larger APKs, paste a direct https:// link below (e.g. GitHub Release).`
+        }</span>`;
+      }
+      showToast(
+        bn
+          ? 'APK টি ৯৫ MB এর বেশি — ডাইরেক্ট https:// লিংক ব্যবহার করুন।'
+          : 'APK exceeds 95 MB — please use a direct https:// APK URL.',
+        5000
+      );
+      collectAndSaveDraft();
+      return;
+    }
+    // Avoid reading huge >50 MB files into mobile RAM just for SHA-256
+    if (f.size > 50 * 1024 * 1024) {
+      if (hint) {
+        hint.textContent = bn
+          ? `প্রস্তুত: ${f.name} (${mb}) · ব্যাকগ্রাউন্ডে আপলোড হবে`
+          : `Ready: ${f.name} (${mb}) · Will upload in background`;
+      }
+      collectAndSaveDraft();
+      return;
+    }
     if (hint) hint.textContent = `${f.name} (${mb}) — calculating SHA-256...`;
     try {
       const sha = await computeSha256(f);
@@ -1143,94 +1423,87 @@ function renderDevSubmitTab(body) {
     if (!PKG_REGEX.test(pkg)) return showToast('Invalid package name (e.g. com.author.app).');
 
     let downloadUrl = document.getElementById('sf-url').value.trim();
-    let releaseTag = '';
-    let releaseId = 0;
     const workerBase = state.storeConfig?.workerBaseUrl || '';
+    const progSlot = document.getElementById('sf-apk-progress');
 
     if (!state.subApkFile && !/^https:\/\//i.test(downloadUrl)) {
       return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা সঠিক https:// লিংক দিন।' : 'Please choose an .apk file or enter a valid https:// URL.');
     }
 
+    // Check direct-upload 95 MB cap upfront before sending any data
+    if (state.subApkFile && workerBase && state.subApkFile.size > MAX_DIRECT_APK_BYTES) {
+      const mb = (state.subApkFile.size / 1048576).toFixed(1);
+      const msg = bn
+        ? `এই APK টি ${mb} MB। ডাইরেক্ট আপলোডে সর্বোচ্চ ৯৫ MB সাপোর্ট করে — বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Releases) পেস্ট করুন।`
+        : `This APK is ${mb} MB. Direct upload supports up to 95 MB — for larger APKs, paste a direct https:// APK link below (e.g. GitHub Releases).`;
+      if (progSlot) {
+        progSlot.innerHTML = `<div class="notice notice-warn" style="margin-top:8px;">${esc(msg)}</div>`;
+      }
+      showToast(msg, 6000);
+      document.getElementById('sf-url')?.focus();
+      return;
+    }
+
+    const mediaItems = [];
+    if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
+    if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
+    state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
+
+    const basePayload = {
+      user: state.user,
+      profile: state.profile,
+      submissionType: state.subType,
+      packageName: pkg,
+      title: document.getElementById('sf-title').value.trim(),
+      shortDesc: document.getElementById('sf-short').value.trim(),
+      fullDesc: document.getElementById('sf-full').value.trim(),
+      category: document.getElementById('sf-cat').value,
+      version: ver,
+      minAndroid: document.getElementById('sf-min').value.trim(),
+      size: document.getElementById('sf-size').value.trim(),
+      sha256: document.getElementById('sf-sha').value.trim(),
+      downloadUrl,
+      releaseTag: '',
+      releaseId: 0,
+      changelog: document.getElementById('sf-changelog').value.trim(),
+      iconUrl: document.getElementById('sf-icon-url').value.trim(),
+      ogImageUrl: document.getElementById('sf-og-url').value.trim(),
+      screenshotUrls: [],
+      offline: document.getElementById('sf-offline').checked,
+      noAds: document.getElementById('sf-noads').checked,
+      storeConfig: state.storeConfig,
+    };
+
+    // Non-blocking background upload for APK files (user can leave this screen freely)
+    if (state.subApkFile && workerBase) {
+      collectAndSaveDraft();
+      const apkFile = state.subApkFile;
+      state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
+      startBackgroundAppSubmit({
+        file: apkFile,
+        payload: basePayload,
+        mediaItems,
+        workerBase,
+        bn,
+      });
+      switchTab('my');
+      return;
+    }
+
+    if (state.subApkFile && !downloadUrl) {
+      return showToast(bn ? 'ডাইরেক্ট আপলোড চালু হয়নি। আপাতত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Direct APK upload is not enabled yet. Please paste a direct https:// APK URL.');
+    }
+
     const btn = document.getElementById('sub-submit-btn');
-    const progSlot = document.getElementById('sf-apk-progress');
     btn.disabled = true;
     showBusy(
-      bn ? 'অ্যাপ সাবমিট হচ্ছে...' : 'Submitting app...',
-      state.subApkFile && workerBase
-        ? (bn ? 'APK আপলোডের প্রস্তুতি নেওয়া হচ্ছে...' : 'Preparing APK upload...')
-        : (bn ? 'দয়া করে পেজ বন্ধ করবেন না' : 'Please do not close this page'),
-      state.subApkFile && workerBase ? 2 : null
+      bn ? 'অ্যাপ রিভিউতে পাঠানো হচ্ছে...' : 'Submitting for review...',
+      bn ? 'ছবি ও তথ্য সংরক্ষণ করা হচ্ছে, একটু অপেক্ষা করুন' : 'Saving images and app details, please wait',
+      null
     );
 
     try {
-      if (state.subApkFile && workerBase) {
-        progSlot.innerHTML = `<div class="notice" style="margin-top:8px;">
-          <div id="up-txt">${bn ? 'APK আপলোড হচ্ছে: 0%' : 'Uploading APK: 0%'}</div>
-          <div class="progress-track"><div class="progress-fill" id="up-fill" style="width:2%;"></div></div>
-        </div>`;
-        const up = await uploadApkToWorker({
-          workerBaseUrl: workerBase,
-          file: state.subApkFile,
-          packageName: pkg,
-          version: ver,
-          onProgress: (pct, loaded, total) => {
-            const label = `${bn ? 'আপলোড হচ্ছে' : 'Uploading APK'}: ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
-            const tEl = document.getElementById('up-txt');
-            const fEl = document.getElementById('up-fill');
-            if (tEl) tEl.textContent = label;
-            if (fEl) fEl.style.width = `${pct}%`;
-            updateBusy({
-              title: bn ? 'APK আপলোড হচ্ছে...' : 'Uploading APK...',
-              sub: label,
-              progress: pct,
-            });
-          },
-        });
-        downloadUrl = up.downloadUrl;
-        releaseTag = up.releaseTag || '';
-        releaseId = Number(up.releaseId || 0);
-        if (up.sha256) document.getElementById('sf-sha').value = up.sha256;
-        if (up.size) document.getElementById('sf-size').value = up.size;
-      } else if (state.subApkFile && !downloadUrl) {
-        throw new Error(bn ? 'ডাইরেক্ট আপলোড চালু হয়নি। আপাতত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Direct APK upload is not enabled yet. Please paste a direct https:// APK URL.');
-      }
-
-      updateBusy({
-        title: bn ? 'অ্যাপ রিভিউতে পাঠানো হচ্ছে...' : 'Submitting for review...',
-        sub: bn ? 'ছবি ও তথ্য সংরক্ষণ করা হচ্ছে, একটু অপেক্ষা করুন' : 'Saving images and app details, please wait',
-        progress: null,
-      });
-
-      const mediaItems = [];
-      if (state.subIcon) mediaItems.push({ kind: 'icon', ...state.subIcon });
-      if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
-      state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
-
-      const res = await createSubmission({
-        user: state.user,
-        profile: state.profile,
-        submissionType: state.subType,
-        packageName: pkg,
-        title: document.getElementById('sf-title').value.trim(),
-        shortDesc: document.getElementById('sf-short').value.trim(),
-        fullDesc: document.getElementById('sf-full').value.trim(),
-        category: document.getElementById('sf-cat').value,
-        version: ver,
-        minAndroid: document.getElementById('sf-min').value.trim(),
-        size: document.getElementById('sf-size').value.trim(),
-        sha256: document.getElementById('sf-sha').value.trim(),
-        downloadUrl,
-        releaseTag,
-        releaseId,
-        changelog: document.getElementById('sf-changelog').value.trim(),
-        iconUrl: document.getElementById('sf-icon-url').value.trim(),
-        ogImageUrl: document.getElementById('sf-og-url').value.trim(),
-        screenshotUrls: [],
-        offline: document.getElementById('sf-offline').checked,
-        noAds: document.getElementById('sf-noads').checked,
-        mediaItems,
-        storeConfig: state.storeConfig,
-      });
+      const res = await createSubmission({ ...basePayload, mediaItems });
       notifyWorker(workerBase, { type: 'submission', submissionId: res.submissionId });
       clearSubmitDraft();
       state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
@@ -1242,7 +1515,6 @@ function renderDevSubmitTab(body) {
     } catch (err) {
       hideBusy();
       btn.disabled = false;
-      if (progSlot) progSlot.innerHTML = '';
       showToast(err.message || 'Submission failed.', 4500);
     }
   });
@@ -1379,6 +1651,7 @@ function renderAdmQueue(body) {
       try {
         await withBusy('Approving & publishing...', sub.packageName, async () => {
           await adminApproveAndPublishSubmission(sub);
+          notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'seo_rebuild' });
           await loadWorkspace();
         });
         showToast(`Approved & published ${sub.packageName}!`);
@@ -1737,6 +2010,7 @@ function renderAdmAppEditor(body) {
         }
         state.editingPkg = null;
         await loadWorkspace();
+        notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'seo_rebuild' });
       });
       showToast('App saved live!');
       render();
@@ -1999,6 +2273,7 @@ function renderAdmSettings(body) {
       await saveStoreAsset('default_og', comp);
       state.ogAsset = comp;
       document.getElementById('st-og-prev').src = comp.dataUrl;
+      notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'seo_rebuild' });
       showToast(`Default OG banner updated (${kbLabel(comp.byteSize)})!`);
     } catch (err) { showToast(err.message); }
   });

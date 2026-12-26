@@ -18,7 +18,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=8';
+} from '/appstore/firebase-client.js?v=9';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -321,17 +321,14 @@ function resolveDevCover(dev) {
 }
 
 function buildShareUrl(kind, id) {
-  const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
   const siteUrl = (state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '');
   if (kind === 'app') {
-    const enc = encodeURIComponent(id);
-    return workerBase ? `${workerBase}/og/app/${enc}` : `${siteUrl}/apk/${enc}`;
+    return `${siteUrl}/apk/${encodeURIComponent(id)}/`;
   }
   if (kind === 'dev') {
-    const enc = encodeURIComponent(id);
-    return workerBase ? `${workerBase}/og/dev/${enc}` : `${siteUrl}/dev/${enc}`;
+    return `${siteUrl}/dev/${encodeURIComponent(id)}/`;
   }
-  return workerBase ? `${workerBase}/og/store` : `${siteUrl}/`;
+  return `${siteUrl}/`;
 }
 
 async function ensureAppMedia(pkg) {
