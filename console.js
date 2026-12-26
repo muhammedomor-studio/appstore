@@ -4,10 +4,10 @@
 //   Reports, Developers Verified/Ban, Reviews moderation, Branding/Logo/OG upload, Settings, Blocked Keywords, Terms/Privacy, Banned Packages)
 
 import {
-  getLang, setLang, getTheme, setTheme,
+  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js';
+} from '/appstore/i18n.js?v=6';
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
@@ -22,7 +22,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js';
+} from '/appstore/firebase-client.js?v=6';
 
 const BASE = '/appstore';
 
@@ -127,7 +127,7 @@ function syncChrome() {
   }
   document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === state.lang));
   const themeBtn = document.getElementById('theme-toggle');
-  if (themeBtn) themeBtn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
+  if (themeBtn) themeBtn.innerHTML = themeIconSvg(state.theme);
   const slot = document.getElementById('auth-slot');
   if (slot) {
     if (state.user) {
@@ -1631,9 +1631,16 @@ function bindChromeEvents() {
     const langBtn = e.target.closest('[data-lang]');
     if (langBtn) { state.lang = setLang(langBtn.dataset.lang); render(); }
   });
-  document.getElementById('theme-toggle')?.addEventListener('click', () => {
-    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
-    syncChrome();
+  document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const next = state.theme === 'dark' ? 'light' : 'dark';
+    btn.classList.remove('spin');
+    void btn.offsetWidth;
+    btn.classList.add('spin');
+    state.theme = toggleThemeAnimated(next, e, btn, () => {
+      state.theme = next;
+      syncChrome();
+    });
   });
   document.getElementById('console-back-btn')?.addEventListener('click', () => {
     if (state.editingPkg !== null) { state.editingPkg = null; render(); return; }

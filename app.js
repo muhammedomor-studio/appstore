@@ -6,10 +6,10 @@
 // Publish guide (/publish/), Bilingual EN/BN, Dark/Light mode, PWA service worker.
 
 import {
-  getLang, setLang, getTheme, setTheme,
+  getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js';
+} from '/appstore/i18n.js?v=6';
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
   getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia,
@@ -17,7 +17,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js';
+} from '/appstore/firebase-client.js?v=6';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -161,10 +161,10 @@ function parseRoute() {
   if (!p.startsWith(BASE)) return { view: 'home', tab: 'discover' };
   const sub = p.slice(BASE.length) || '/';
   if (sub === '/' || sub === '') return { view: 'home', tab: 'discover' };
-  if (sub === '/charts') return { view: 'home', tab: 'charts' };
-  if (sub === '/saved') return { view: 'home', tab: 'saved' };
-  if (sub === '/settings') return { view: 'settings', tab: 'settings' };
-  if (sub === '/publish') return { view: 'publish', tab: 'settings' };
+  if (sub === '/charts' || sub.startsWith('/charts/')) return { view: 'home', tab: 'charts' };
+  if (sub === '/saved' || sub.startsWith('/saved/')) return { view: 'home', tab: 'saved' };
+  if (sub === '/settings' || sub.startsWith('/settings/')) return { view: 'settings', tab: 'settings' };
+  if (sub === '/publish' || sub.startsWith('/publish/')) return { view: 'publish', tab: 'settings' };
   const apkMatch = sub.match(/^\/apk\/([^/]+)$/);
   if (apkMatch) return { view: 'apk', packageName: decodeURIComponent(apkMatch[1]).toLowerCase() };
   const devMatch = sub.match(/^\/dev\/([^/]+)$/);
@@ -215,8 +215,9 @@ function syncChrome() {
   });
   const themeBtn = document.getElementById('theme-toggle');
   if (themeBtn) {
-    themeBtn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
+    themeBtn.innerHTML = themeIconSvg(state.theme);
     themeBtn.setAttribute('aria-label', state.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+    themeBtn.setAttribute('title', state.theme === 'dark' ? 'Light mode' : 'Dark mode');
   }
 
   const route = parseRoute();
@@ -1611,13 +1612,17 @@ function renderSettingsPage() {
     renderSettingsPage();
   });
   document.getElementById('set-feedback-btn')?.addEventListener('click', () => openFeedbackModal());
-  const toggleDark = () => {
-    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
-    syncChrome();
-    renderSettingsPage();
+  const toggleDark = (e) => {
+    const next = state.theme === 'dark' ? 'light' : 'dark';
+    const origin = document.getElementById('set-theme-switch') || e.currentTarget;
+    state.theme = toggleThemeAnimated(next, e, origin, () => {
+      state.theme = next;
+      syncChrome();
+      renderSettingsPage();
+    });
   };
-  document.getElementById('set-theme-switch')?.addEventListener('click', (e) => { e.stopPropagation(); toggleDark(); });
-  document.getElementById('set-theme-row')?.addEventListener('click', toggleDark);
+  document.getElementById('set-theme-switch')?.addEventListener('click', (e) => { e.stopPropagation(); toggleDark(e); });
+  document.getElementById('set-theme-row')?.addEventListener('click', (e) => toggleDark(e));
   document.getElementById('set-reset-dl')?.addEventListener('click', () => {
     try { localStorage.removeItem(DL_CONSENT_KEY); } catch {}
     showToast(bn ? 'ডাউনলোড অনুমতি রিসেট হয়েছে।' : 'Download permission reset.');
@@ -1676,6 +1681,19 @@ function bindGlobalEvents() {
     if (langBtn) {
       state.lang = setLang(langBtn.dataset.lang);
       renderRoute();
+      return;
+    }
+    const themeBtn = e.target.closest('#theme-toggle');
+    if (themeBtn) {
+      const next = state.theme === 'dark' ? 'light' : 'dark';
+      themeBtn.classList.remove('spin');
+      void themeBtn.offsetWidth;
+      themeBtn.classList.add('spin');
+      state.theme = toggleThemeAnimated(next, e, themeBtn, () => {
+        state.theme = next;
+        syncChrome();
+        if (parseRoute().view === 'settings') renderSettingsPage();
+      });
     }
   });
 

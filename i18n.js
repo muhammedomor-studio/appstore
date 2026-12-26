@@ -20,6 +20,78 @@ export function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', clean);
   return clean;
 }
+export function themeIconSvg(theme) {
+  if (theme === 'dark') {
+    return '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+}
+export function toggleThemeAnimated(nextTheme, event = null, originEl = null, onApplied = null) {
+  const target = nextTheme === 'dark' ? 'dark' : 'light';
+  const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const toDark = target === 'dark';
+
+  const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const rect = originEl?.getBoundingClientRect?.();
+  const x = rect ? (rect.left + rect.width / 2) : (event?.clientX ?? window.innerWidth - 40);
+  const y = rect ? (rect.top + rect.height / 2) : (event?.clientY ?? 28);
+  const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+
+  const applyNow = () => {
+    setTheme(target);
+    if (onApplied) onApplied(target);
+  };
+
+  if (current === target || reduceMotion) {
+    applyNow();
+    return target;
+  }
+
+  // Native View Transitions API — crisp Telegram-style circular expand (to dark) & shrink (to light)
+  if (typeof document.startViewTransition === 'function') {
+    const root = document.documentElement;
+    root.classList.add('theme-vt', toDark ? 'theme-vt-dark' : 'theme-vt-light');
+    try {
+      const transition = document.startViewTransition(() => {
+        applyNow();
+      });
+      transition.ready.then(() => {
+        const clip = [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`];
+        document.documentElement.animate(
+          { clipPath: toDark ? clip : [...clip].reverse() },
+          {
+            duration: 480,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: toDark ? '::view-transition-new(root)' : '::view-transition-old(root)',
+            fill: 'both',
+          }
+        );
+      }).catch(() => {});
+      transition.finished.finally(() => {
+        root.classList.remove('theme-vt', 'theme-vt-dark', 'theme-vt-light');
+      });
+      return target;
+    } catch {
+      root.classList.remove('theme-vt', 'theme-vt-dark', 'theme-vt-light');
+    }
+  }
+
+  // Fallback circular ripple overlay for older browsers without View Transitions API
+  const wave = document.createElement('div');
+  wave.className = 'theme-wave-fallback';
+  wave.style.background = toDark ? '#0f1115' : '#f6f8fa';
+  wave.style.left = `${x}px`;
+  wave.style.top = `${y}px`;
+  wave.style.width = `${endRadius * 2}px`;
+  wave.style.height = `${endRadius * 2}px`;
+  document.body.appendChild(wave);
+  requestAnimationFrame(() => {
+    wave.classList.add('expand');
+    setTimeout(() => applyNow(), 180);
+    setTimeout(() => wave.remove(), 460);
+  });
+  return target;
+}
 
 export const CATEGORY_LABELS = {
   All: { en: 'All', bn: 'সব' },

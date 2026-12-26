@@ -141,7 +141,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/appstore/styles.css" />
+  <link rel="stylesheet" href="/appstore/styles.css?v=6" />
   ${jsonLdScript}
 </head>
 <body>
@@ -159,6 +159,13 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
         <a class="top-nav-btn${navCls('settings')}" href="/appstore/settings/" data-nav="/appstore/settings/" id="desk-tab-settings">Settings</a>
       </nav>
       <div class="topbar-right">
+        <button type="button" class="icon-btn theme-btn" id="theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
+        </div>
         <div id="auth-slot"></div>
       </div>
     </div>
@@ -189,7 +196,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js"></script>
+  <script type="module" src="/appstore/app.js?v=6"></script>
 </body>
 </html>
 `;
@@ -273,6 +280,9 @@ function main() {
 
   for (const file of ['index.html', 'app.js', 'console.js', 'i18n.js', 'firebase-client.js', 'styles.css', 'manifest.webmanifest', 'sw.js']) {
     copyFileRel(file);
+  }
+  for (const entry of fs.readdirSync(ROOT)) {
+    if (/^google[a-z0-9_-]*\.html$/i.test(entry)) copyFileRel(entry);
   }
   copyFileRel('console/index.html');
   copyFileRel('developer/index.html');

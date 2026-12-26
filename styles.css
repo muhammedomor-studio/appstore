@@ -1076,3 +1076,54 @@ main {
 }
 .footer-inner { justify-content: center; text-align: center; }
 
+/* ---- Telegram-style Circular Theme Transition (View Transitions API) ---- */
+html.theme-vt::view-transition-old(root),
+html.theme-vt::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.theme-vt-dark::view-transition-old(root) { z-index: 1; }
+html.theme-vt-dark::view-transition-new(root) { z-index: 9999; }
+html.theme-vt-light::view-transition-old(root) { z-index: 9999; }
+html.theme-vt-light::view-transition-new(root) { z-index: 1; }
+
+.theme-wave-fallback {
+  position: fixed;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 9999;
+  transform: translate(-50%, -50%) scale(0);
+  opacity: 0.92;
+  transition: transform 0.46s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease 0.2s;
+}
+.theme-wave-fallback.expand {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 0;
+}
+
+/* Crisp compact header theme icon button */
+.theme-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  padding: 0;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease;
+}
+.theme-btn:active { transform: scale(0.86) rotate(-18deg); }
+.theme-btn svg { transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1); }
+.theme-btn.spin svg { transform: rotate(360deg); }
+
+/* Bottom nav children never swallow taps on Android Chrome/WebView */
+.bottom-nav-item svg,
+.bottom-nav-item span,
+.top-nav-btn span {
+  pointer-events: none;
+}
+
+@media (max-width: 400px) {
+  .topbar-inner { gap: 4px; }
+  .theme-btn { width: 28px; height: 28px; }
+  .lang-btn { padding: 2px 5px; font-size: 0.64rem; min-height: 22px; }
+  .brand { font-size: 0.84rem; }
+  .beta-badge { font-size: 0.52rem; padding: 2px 3px; }
+}
