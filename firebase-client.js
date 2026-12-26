@@ -435,6 +435,23 @@ export async function adminSaveApp(appData) {
     updatedAt: serverTimestamp(),
   };
   try {
+    if (existing.exists()) {
+      const prev = existing.data();
+      if (prev.version && prev.version !== payload.version) {
+        const verId = String(prev.version).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'v_old';
+        await setDoc(doc(db, 'apps', pkg, 'versions', verId), {
+          packageName: pkg,
+          version: String(prev.version).slice(0, 32),
+          changelog: String(prev.changelog || '').slice(0, 1500),
+          size: String(prev.size || '').slice(0, 32),
+          sha256: String(prev.sha256 || '').slice(0, 128),
+          downloadUrl: cleanOptionalUrl(prev.downloadUrl || '', 600),
+          releaseTag: String(prev.releaseTag || '').slice(0, 160),
+          publishedAt: prev.updatedAt || serverTimestamp(),
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
     await setDoc(ref, payload);
     return payload;
   } catch (err) {
@@ -572,7 +589,7 @@ export async function getDeveloperPrivate(uid) {
   }
 }
 
-export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, socialLinks, whatsapp, telegramUsername }) {
+export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, coverDataUrl, socialLinks, whatsapp, telegramUsername }) {
   const { db, auth } = await getFirebase();
   const cleanId = String(developerId || '').trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
   if (!DEV_ID_REGEX.test(cleanId)) {
@@ -594,7 +611,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
       if (!taken.empty && taken.docs[0].id !== user.uid) {
         throw new Error(`Developer ID "${cleanId}" is already taken.`);
       }
-      await setDoc(ref, {
+      const createPayload = {
         uid: user.uid,
         developerId: cleanId,
         displayName: String(displayName || user.displayName || cleanId).trim().slice(0, 60) || cleanId,
@@ -609,9 +626,11 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         banned: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (coverDataUrl !== undefined) createPayload.coverDataUrl = coverDataUrl || '';
+      await setDoc(ref, createPayload);
     } else {
-      await updateDoc(ref, {
+      const updatePayload = {
         displayName: String(displayName || existing.data().displayName || cleanId).trim().slice(0, 60) || cleanId,
         bio: String(bio || '').trim().slice(0, 400),
         website: cleanOptionalUrl(website, 250),
@@ -620,7 +639,9 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         socialLinks: cleanSocial,
         telegramUsername: tgFormatted,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (coverDataUrl !== undefined) updatePayload.coverDataUrl = coverDataUrl || '';
+      await updateDoc(ref, updatePayload);
     }
 
     const privRef = doc(db, 'developers_private', user.uid);
@@ -1253,6 +1274,68 @@ export async function deleteReport(reportId) {
     await deleteDoc(doc(db, 'reports', reportId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `reports/${reportId}`, auth);
+  }
+}
+
+// ---- Version History, Developer Analytics & Follow ----
+export async function listAppVersions(pkg) {
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) return [];
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'apps', cleanPkg, 'versions'));
+    const toMs = (t) => (t?.seconds ? t.seconds * 1000 : (typeof t === 'number' ? t : Date.parse(String(t || '')) || 0));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => toMs(b.publishedAt || b.createdAt) - toMs(a.publishedAt || a.createdAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchDevAnalytics(workerBaseUrl) {
+  const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
+  if (!base) return null;
+  const { auth } = await getFirebase();
+  const user = auth.currentUser;
+  if (!user) return null;
+  const token = await user.getIdToken();
+  const res = await fetch(`${base}/stats/dev`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function isFollowingDeveloper(devUid, followerUid) {
+  if (!devUid || !followerUid) return false;
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'developers', devUid, 'followers', followerUid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function toggleFollowDeveloper({ devUid, followerUid, follow }) {
+  const { db, auth } = await getFirebase();
+  if (!devUid || !followerUid) throw new Error('Sign in required.');
+  const followRef = doc(db, 'developers', devUid, 'followers', followerUid);
+  const devRef = doc(db, 'developers', devUid);
+  const batch = writeBatch(db);
+  try {
+    if (follow) {
+      batch.set(followRef, { followerUid, devUid, createdAt: serverTimestamp() });
+      batch.update(devRef, { followerCount: increment(1), updatedAt: serverTimestamp() });
+    } else {
+      batch.delete(followRef);
+      batch.update(devRef, { followerCount: increment(-1), updatedAt: serverTimestamp() });
+    }
+    await batch.commit();
+    return Boolean(follow);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `developers/${devUid}/followers/${followerUid}`, auth);
   }
 }
 

@@ -58,7 +58,7 @@ async function fetchDoc(docPath) {
   const res = await fetch(`${FS_BASE}/${docPath}`, { signal: AbortSignal.timeout(10000) });
   if (!res.ok) return null;
   const data = await res.json();
-  return fromFsFields(data.fields || {});
+  return { ...fromFsFields(data.fields || {}), _updateTime: data.updateTime || '' };
 }
 
 async function main() {
@@ -89,6 +89,16 @@ async function main() {
     if (cfg && typeof cfg.whatsappGroupUrl === 'string' && /^https?:\/\//i.test(cfg.whatsappGroupUrl)) {
       if (store.whatsappGroupUrl !== cfg.whatsappGroupUrl.trim()) {
         store.whatsappGroupUrl = cfg.whatsappGroupUrl.trim();
+        updatedStore = true;
+      }
+    }
+    const ogDoc = await fetchDoc('store_assets/default_og').catch(() => null);
+    if (ogDoc) {
+      const rawTs = ogDoc.updatedAt || ogDoc._updateTime || '';
+      const ms = Date.parse(String(rawTs));
+      const ver = Number.isFinite(ms) ? String(Math.floor(ms / 1000)) : '';
+      if (ver && store.ogVersion !== ver) {
+        store.ogVersion = ver;
         updatedStore = true;
       }
     }
@@ -135,11 +145,14 @@ async function main() {
       .map((d) => {
         const links = (d.socialLinks && typeof d.socialLinks === 'object') ? d.socialLinks : ((d.links && typeof d.links === 'object') ? d.links : {});
         const hasAvatar = Boolean(d.avatarDataUrl || (typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl)));
+        const hasCover = Boolean(d.coverDataUrl);
         return {
           developerId: String(d.developerId || '').trim().toLowerCase(),
           displayName: String(d.displayName || d.developerId || '').trim(),
           bio: String(d.bio || '').slice(0, 260),
           hasAvatar,
+          hasCover,
+          updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : '',
           photoUrl: typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl) ? d.photoUrl : '',
           website: String(d.website || links.website || ''),
           github: String(links.github || ''),

@@ -76,9 +76,17 @@ function schemaCategory(cat) {
   return 'UtilitiesApplication';
 }
 
+function ogVer(raw) {
+  if (!raw) return '';
+  const ms = Date.parse(String(raw));
+  if (Number.isFinite(ms)) return String(Math.floor(ms / 1000));
+  return String(raw).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+}
+
 function resolveAppOgImage(app, siteUrl, workerBase, defaultOg) {
   if (workerBase && app.hasOgImage !== false) {
-    return `${workerBase}/media/app/${encodeURIComponent(app.packageName)}/og.jpg`;
+    const v = ogVer(app.updatedAt || app.version);
+    return `${workerBase}/media/app/${encodeURIComponent(app.packageName)}/og.jpg${v ? `?v=${encodeURIComponent(v)}` : ''}`;
   }
   const direct = app.ogImageUrl || app.ogImage || '';
   if (isSafeHttpsUrl(direct)) return direct.trim();
@@ -88,8 +96,9 @@ function resolveAppOgImage(app, siteUrl, workerBase, defaultOg) {
 
 function resolveDevOgImage(dev, siteUrl, workerBase, defaultOg) {
   const devId = String(dev.developerId || '').toLowerCase();
-  if (workerBase && dev.hasAvatar) {
-    return `${workerBase}/media/dev/${encodeURIComponent(devId)}/avatar.jpg`;
+  if (workerBase) {
+    const v = ogVer(dev.updatedAt);
+    return `${workerBase}/media/dev/${encodeURIComponent(devId)}/cover.jpg${v ? `?v=${encodeURIComponent(v)}` : ''}`;
   }
   const direct = dev.avatarUrl || dev.photoUrl || '';
   if (isSafeHttpsUrl(direct)) return direct.trim();
@@ -141,7 +150,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/appstore/styles.css?v=8" />
+  <link rel="stylesheet" href="/appstore/styles.css?v=10" />
   ${jsonLdScript}
 </head>
 <body>
@@ -196,7 +205,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js?v=8"></script>
+  <script type="module" src="/appstore/app.js?v=10"></script>
 </body>
 </html>
 `;
@@ -272,8 +281,11 @@ function main() {
 
   const siteUrl = (store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '');
   const workerBase = String(store.workerBaseUrl || '').trim().replace(/\/+$/, '');
-  const logoUrl = absoluteUrl(siteUrl, store.logo || 'assets/logo.png');
-  const defaultOg = absoluteUrl(siteUrl, store.defaultOgImage || 'assets/default-og.jpg');
+  const logoUrl = workerBase ? `${workerBase}/media/store/logo.png` : absoluteUrl(siteUrl, store.logo || 'assets/logo.png');
+  const ogVerSuffix = store.ogVersion ? `?v=${encodeURIComponent(String(store.ogVersion))}` : '';
+  const defaultOg = workerBase
+    ? `${workerBase}/media/store/og.jpg${ogVerSuffix}`
+    : absoluteUrl(siteUrl, store.defaultOgImage || 'assets/default-og.jpg');
 
   fs.rmSync(DIST, { recursive: true, force: true });
   fs.mkdirSync(DIST, { recursive: true });
@@ -290,13 +302,10 @@ function main() {
   copyDir(path.join(ROOT, 'assets'), path.join(DIST, 'assets'));
   copyDir(path.join(ROOT, 'data'), path.join(DIST, 'data'));
 
-  const indexHtml = injectHomeJsonLd(
-    fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
-    store,
-    siteUrl,
-    logoUrl,
-    defaultOg
-  );
+  const rawIndexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+    .replace(/(property="og:image(?::secure_url)?"\s+content=")[^"]+(")/g, `$1${esc(defaultOg)}$2`)
+    .replace(/(name="twitter:image"\s+content=")[^"]+(")/g, `$1${esc(defaultOg)}$2`);
+  const indexHtml = injectHomeJsonLd(rawIndexHtml, store, siteUrl, logoUrl, defaultOg);
   fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml, 'utf8');
   fs.writeFileSync(path.join(DIST, '404.html'), indexHtml, 'utf8');
 
@@ -446,8 +455,8 @@ function main() {
         desc,
         pageUrl,
         ogImg,
-        ogWidth: isAvatar ? 512 : 1200,
-        ogHeight: isAvatar ? 512 : 630,
+        ogWidth: 1200,
+        ogHeight: 630,
         store,
         jsonLd: profileLd,
         bodyHtml: `<article class="dev-hero-card"><h1>${esc(displayName)}</h1><p>${esc(desc)}</p></article>`,

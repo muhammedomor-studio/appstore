@@ -9,15 +9,16 @@ import {
   getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=8';
+} from '/appstore/i18n.js?v=9';
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
-  getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia,
+  getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia, listAppVersions,
   listAllDevelopers, getDeveloperByHandle, getDeveloperProfile,
+  isFollowingDeveloper, toggleFollowDeveloper,
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=6';
+} from '/appstore/firebase-client.js?v=8';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -107,6 +108,23 @@ function saveToWishlist(pkg, version) {
   if (map[pkg]) { delete map[pkg]; } else { map[pkg] = { version: version || '1.0.0', savedAt: Date.now() }; }
   try { localStorage.setItem(SAVED_KEY, JSON.stringify(map)); } catch {}
   return Boolean(map[pkg]);
+}
+function markSavedAppUpdated(pkg, version) {
+  const map = getSavedMap();
+  if (!map[pkg]) return;
+  map[pkg] = { ...map[pkg], version: version || map[pkg].version, savedAt: Date.now() };
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(map)); } catch {}
+}
+function getSavedUpdates() {
+  const map = getSavedMap();
+  const list = [];
+  for (const [pkg, info] of Object.entries(map)) {
+    const app = state.appsByPkg.get(pkg);
+    if (app && info?.version && info.version !== app.version) {
+      list.push({ app, savedVersion: info.version });
+    }
+  }
+  return list;
 }
 function getVotedSet() {
   try { return new Set(JSON.parse(localStorage.getItem(VOTED_KEY) || '[]')); } catch { return new Set(); }
@@ -295,6 +313,25 @@ function resolveDevAvatar(dev) {
   if (dev?.avatarDataUrl) return dev.avatarDataUrl;
   if (dev?.photoUrl) return safeUrl(dev.photoUrl);
   return state.logoSrc;
+}
+
+function resolveDevCover(dev) {
+  if (dev?.coverDataUrl && /^data:image\//i.test(dev.coverDataUrl)) return dev.coverDataUrl;
+  return '';
+}
+
+function buildShareUrl(kind, id) {
+  const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  const siteUrl = (state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '');
+  if (kind === 'app') {
+    const enc = encodeURIComponent(id);
+    return workerBase ? `${workerBase}/og/app/${enc}` : `${siteUrl}/apk/${enc}`;
+  }
+  if (kind === 'dev') {
+    const enc = encodeURIComponent(id);
+    return workerBase ? `${workerBase}/og/dev/${enc}` : `${siteUrl}/dev/${enc}`;
+  }
+  return workerBase ? `${workerBase}/og/store` : `${siteUrl}/`;
 }
 
 async function ensureAppMedia(pkg) {
@@ -632,6 +669,8 @@ function renderHome() {
     ? (state.store.taglineBn || L.heroSub)
     : (state.store.taglineEn || L.heroSub);
 
+  const savedUpdates = showHeroSections ? getSavedUpdates() : [];
+
   root.innerHTML = `
     <section class="store-hero">
       <div class="store-hero-row">
@@ -648,6 +687,16 @@ function renderHome() {
         ${cats.map((c) => `<button type="button" role="tab" class="filter-tab ${state.category === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(catLabel(c, state.lang))}</button>`).join('')}
       </div>
     </section>
+
+    ${savedUpdates.length ? `
+      <div class="update-banner">
+        <div class="update-banner-text">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span>${esc(L.updateBannerTitle(savedUpdates.length))}</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="view-updates-btn">${esc(L.updateBannerBtn)}</button>
+      </div>
+    ` : ''}
 
     ${featuredApp ? `
       <section class="spotlight" data-open-pkg="${esc(featuredApp.packageName)}" tabindex="0" role="button">
@@ -703,6 +752,7 @@ function renderHome() {
   root.querySelectorAll('[data-cat]').forEach((btn) => {
     btn.addEventListener('click', () => { state.category = btn.dataset.cat; renderHome(); });
   });
+  document.getElementById('view-updates-btn')?.addEventListener('click', () => navigate(`${BASE}/saved/`));
   document.getElementById('reset-search-btn')?.addEventListener('click', () => {
     state.search = '';
     state.category = 'All';
@@ -775,11 +825,20 @@ function renderSaved(root, L) {
   const saved = getSavedMap();
   const pkgs = Object.keys(saved);
   const apps = pkgs.map((p) => state.appsByPkg.get(p)).filter(Boolean);
+  const updateCount = apps.filter((a) => saved[a.packageName]?.version && saved[a.packageName].version !== a.version).length;
   root.innerHTML = `
     <section class="store-hero" style="margin-bottom:16px;">
       <h1>${esc(L.tabSaved)}</h1>
       <p>${esc(L.appsCount(apps.length))}</p>
     </section>
+    ${updateCount ? `
+      <div class="update-banner">
+        <div class="update-banner-text">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span>${esc(L.updateBannerTitle(updateCount))}</span>
+        </div>
+      </div>
+    ` : ''}
     ${apps.length === 0 ? `
       <div class="empty-state">
         <h3 style="margin:0 0 6px;">${esc(L.noSavedTitle)}</h3>
@@ -790,13 +849,23 @@ function renderSaved(root, L) {
         ${apps.map((app) => {
           const hasUpdate = saved[app.packageName]?.version && saved[app.packageName].version !== app.version;
           return `<div>
-            ${hasUpdate ? `<div class="notice notice-ok" style="margin-bottom:6px;padding:6px 10px;font-size:0.78rem;">${esc(L.updateAvail)} (v${esc(saved[app.packageName].version)} → v${esc(app.version)})</div>` : ''}
+            ${hasUpdate ? `<div class="notice notice-ok saved-update-bar">
+              <span>${esc(L.updateAvail)} (v${esc(saved[app.packageName].version)} → v${esc(app.version)})</span>
+              <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;min-height:24px;font-size:0.72rem;" data-mark-updated="${esc(app.packageName)}" data-new-ver="${esc(app.version)}">${esc(L.markUpdated)}</button>
+            </div>` : ''}
             ${renderAppCard(app)}
           </div>`;
         }).join('')}
       </div>
     `}
   `;
+  root.querySelectorAll('[data-mark-updated]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      markSavedAppUpdated(btn.dataset.markUpdated, btn.dataset.newVer);
+      renderSaved(root, L);
+    });
+  });
   bindAppCards(root);
 }
 
@@ -823,12 +892,31 @@ async function renderAppDetail(pkg) {
 
   setDocumentTitle(`${app.title} APK v${app.version} — ${state.store.name}`, app.shortDesc);
   const hasWorker = Boolean(String(state.store.workerBaseUrl || '').trim());
-  const [media, dlCount, reviews] = await Promise.all([
+  const [media, dlCount, reviews, oldVersions] = await Promise.all([
     ensureAppMedia(app.packageName),
     hasWorker ? Promise.resolve(Number(app.downloadCount || 0)) : ensureDlCount(app.packageName, app.downloadCount),
     listReviews(app.packageName),
+    listAppVersions(app.packageName),
   ]);
   app.downloadCount = Math.max(Number(app.downloadCount || 0), Number(dlCount || 0));
+
+  const versionItems = Array.isArray(oldVersions) ? [...oldVersions] : [];
+  if (app.previousVersion && !versionItems.some((v) => v.version === app.previousVersion)) {
+    versionItems.push({
+      version: app.previousVersion,
+      size: app.previousSize || '',
+      downloadUrl: app.previousDownloadUrl || '',
+      changelog: '',
+      publishedAt: null,
+    });
+  }
+  const workerBaseForVer = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  const formatVerDate = (raw) => {
+    const ms = raw?.seconds ? raw.seconds * 1000 : (typeof raw === 'number' ? raw : Date.parse(String(raw || '')));
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    try { return new Date(ms).toLocaleDateString(state.lang === 'bn' ? 'bn-BD' : 'en-US', { year: 'numeric', month: 'short', day: 'numeric' }); }
+    catch { return ''; }
+  };
 
   const icon = resolveAppIcon(app);
   const ogImg = resolveAppOg(app);
@@ -837,7 +925,7 @@ async function renderAppDetail(pkg) {
     ...(app.screenshotUrls || []).map(assetUrl).filter(Boolean),
   ];
 
-  const shareUrl = `${(state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '')}/apk/${encodeURIComponent(app.packageName)}`;
+  const shareUrl = buildShareUrl('app', app.packageName);
   const shareText = `${app.title} (v${app.version}) — ${app.shortDesc}`;
   const waHref = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${shareUrl}`)}`;
   const fbHref = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
@@ -934,6 +1022,37 @@ async function renderAppDetail(pkg) {
           </section>
         ` : ''}
 
+        ${versionItems.length ? `
+          <section class="panel">
+            <h2 style="margin:0 0 10px;font-size:1.05rem;">${esc(L.versionHistoryTitle)}</h2>
+            <div class="version-list">
+              <div class="version-row">
+                <div>
+                  <div class="version-head">
+                    <span class="version-tag">v${esc(app.version)}</span>
+                    <span class="version-latest-badge">${esc(L.currentBadge)}</span>
+                  </div>
+                  <div class="version-meta">${esc([app.size, app.updatedDate].filter(Boolean).join(' · '))}</div>
+                </div>
+              </div>
+              ${versionItems.slice(0, 8).map((v) => {
+                const verDl = workerBaseForVer
+                  ? `${workerBaseForVer}/download/${encodeURIComponent(app.packageName)}?ver=${encodeURIComponent(v.version)}`
+                  : safeUrl(v.downloadUrl);
+                const dStr = formatVerDate(v.publishedAt || v.createdAt);
+                return `<div class="version-row">
+                  <div style="flex:1;min-width:160px;">
+                    <div class="version-head"><span class="version-tag">v${esc(v.version)}</span></div>
+                    <div class="version-meta">${esc([v.size, dStr].filter(Boolean).join(' · '))}</div>
+                    ${v.changelog ? `<p class="version-note">${esc(v.changelog)}</p>` : ''}
+                  </div>
+                  ${verDl ? `<a class="btn btn-outline btn-sm" href="${esc(verDl)}" target="_blank" rel="noopener">${esc(L.downloadVer)}</a>` : ''}
+                </div>`;
+              }).join('')}
+            </div>
+          </section>
+        ` : ''}
+
         <section class="panel" id="reviews-panel"></section>
       </div>
 
@@ -1007,6 +1126,7 @@ async function renderAppDetail(pkg) {
       });
       btn.disabled = false;
       if (res.mode === 'tracked') {
+        markSavedAppUpdated(app.packageName, app.version);
         slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
         if (workerBase) {
           setTimeout(async () => {
@@ -1224,29 +1344,49 @@ async function renderDeveloperProfile(devId) {
   }
 
   const devApps = state.apps.filter((a) => a.developerId === devId || (dev.uid && a.ownerId === dev.uid));
-  const shareUrl = `${(state.store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '')}/dev/${encodeURIComponent(dev.developerId)}`;
+  const shareUrl = buildShareUrl('dev', dev.developerId);
+  const shareText = `${dev.displayName} (@${dev.developerId}) — ${dev.bio || state.store.name}`;
+  const waHref = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${shareUrl}`)}`;
+  const fbHref = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+  const coverSrc = resolveDevCover(dev);
   setDocumentTitle(`${dev.displayName} (@${dev.developerId}) — ${state.store.name}`);
   const socialLinks = dev.socialLinks || {};
+  const tgChanUrl = safeUrl(state.store.telegramChannelUrl) || 'https://t.me/MiniAppStoreBD';
+  let followerCount = Math.max(0, Number(dev.followerCount || 0));
+  let isFollowing = (state.user && dev.uid) ? await isFollowingDeveloper(dev.uid, state.user.uid) : false;
 
   root.innerHTML = `
     <a class="back-link" href="${BASE}/" data-back="1">← ${esc(L.backToStore)}</a>
     <section class="dev-hero-card">
-      <img class="dev-avatar-lg" src="${esc(resolveDevAvatar(dev))}" alt="${esc(dev.displayName)}" />
-      <div style="flex:1;min-width:200px;">
-        <h1 style="margin:0;display:flex;align-items:center;gap:6px;font-size:clamp(1.3rem,4vw,1.8rem);">
-          ${esc(dev.displayName)}
-          ${dev.verified ? verifiedBadgeHtml(L.verifiedDev) : ''}
-        </h1>
-        <p class="mono" style="margin:2px 0 8px;color:var(--ink-muted);">@${esc(dev.developerId)}</p>
-        ${dev.bio ? `<p style="margin:0 0 8px;color:var(--ink-secondary);max-width:60ch;">${esc(dev.bio)}</p>` : ''}
-        <div class="social-links-row">
-          ${safeUrl(dev.website) ? `<a class="btn btn-outline btn-sm" href="${esc(dev.website)}" target="_blank" rel="noopener">🌐 Website</a>` : ''}
-          ${Object.entries(socialLinks).filter(([k, v]) => SOCIAL_LABELS[k] && safeUrl(v)).map(([k, v]) => `<a class="btn btn-outline btn-sm" href="${esc(v)}" target="_blank" rel="noopener">${esc(SOCIAL_LABELS[k])}</a>`).join('')}
-        </div>
+      <div class="dev-cover">
+        ${coverSrc ? `<img src="${esc(coverSrc)}" alt="${esc(dev.displayName)} banner" />` : ''}
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;">
-        <button type="button" class="btn btn-outline btn-sm" id="copy-dev-link">${esc(L.shareProfile)}</button>
-        <button type="button" class="btn btn-outline btn-sm" id="qr-dev-btn">${esc(L.qrBtn)}</button>
+      <div class="dev-hero-body">
+        <img class="dev-avatar-lg" src="${esc(resolveDevAvatar(dev))}" alt="${esc(dev.displayName)}" />
+        <div class="dev-hero-info">
+          <h1 style="margin:0;display:flex;align-items:center;gap:6px;font-size:clamp(1.3rem,4vw,1.8rem);">
+            ${esc(dev.displayName)}
+            ${dev.verified ? verifiedBadgeHtml(L.verifiedDev) : ''}
+          </h1>
+          <p class="mono" style="margin:2px 0 8px;color:var(--ink-muted);">@${esc(dev.developerId)}</p>
+          ${dev.bio ? `<p style="margin:0 0 8px;color:var(--ink-secondary);max-width:60ch;">${esc(dev.bio)}</p>` : ''}
+          <div class="dev-follow-row">
+            ${dev.uid && (!state.user || state.user.uid !== dev.uid) ? `<button type="button" class="btn ${isFollowing ? 'btn-outline' : 'btn-primary'} btn-sm" id="follow-dev-btn">${isFollowing ? `✓ ${esc(L.followingDev)}` : `+ ${esc(L.followDev)}`}</button>` : ''}
+            <span class="follower-pill" id="dev-follower-pill">${esc(L.followersCount(followerCount))}</span>
+            <a class="btn btn-outline btn-sm" href="${esc(tgChanUrl)}" target="_blank" rel="noopener">✈ ${esc(L.tgAlertsBtn)}</a>
+          </div>
+          <div class="social-links-row">
+            ${safeUrl(dev.website) ? `<a class="btn btn-outline btn-sm" href="${esc(dev.website)}" target="_blank" rel="noopener">🌐 Website</a>` : ''}
+            ${Object.entries(socialLinks).filter(([k, v]) => SOCIAL_LABELS[k] && safeUrl(v)).map(([k, v]) => `<a class="btn btn-outline btn-sm" href="${esc(v)}" target="_blank" rel="noopener">${esc(SOCIAL_LABELS[k])}</a>`).join('')}
+          </div>
+        </div>
+        <div class="dev-hero-share share-row" style="margin:0;">
+          <span>${esc(L.shareOn)}:</span>
+          <a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">WhatsApp</a>
+          <a class="btn btn-fb btn-sm" href="${esc(fbHref)}" target="_blank" rel="noopener">Facebook</a>
+          <button type="button" class="btn btn-outline btn-sm" id="copy-dev-link">${esc(L.copyLink)}</button>
+          <button type="button" class="btn btn-outline btn-sm" id="qr-dev-btn">${esc(L.qrBtn)}</button>
+        </div>
       </div>
     </section>
 
@@ -1259,10 +1399,34 @@ async function renderDeveloperProfile(devId) {
     </section>
   `;
 
+  document.getElementById('follow-dev-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (!state.user) {
+      showToast(L.signInToFollow);
+      try { await signInWithGoogle(); } catch {}
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const next = !isFollowing;
+      await toggleFollowDeveloper({ devUid: dev.uid, followerUid: state.user.uid, follow: next });
+      isFollowing = next;
+      followerCount = Math.max(0, followerCount + (next ? 1 : -1));
+      dev.followerCount = followerCount;
+      btn.className = `btn ${isFollowing ? 'btn-outline' : 'btn-primary'} btn-sm`;
+      btn.textContent = isFollowing ? `✓ ${L.followingDev}` : `+ ${L.followDev}`;
+      const pill = document.getElementById('dev-follower-pill');
+      if (pill) pill.textContent = L.followersCount(followerCount);
+    } catch (err) {
+      showToast(err.message || 'Follow failed.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
   document.getElementById('copy-dev-link')?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(shareUrl); showToast(L.linkCopied); } catch { showToast(shareUrl); }
   });
-  document.getElementById('qr-dev-btn')?.addEventListener('click', () => openQrModal(dev.displayName, shareUrl, resolveDevAvatar(dev)));
+  document.getElementById('qr-dev-btn')?.addEventListener('click', () => openQrModal(dev.displayName, shareUrl, coverSrc || resolveDevAvatar(dev)));
   bindAppCards(root);
 }
 

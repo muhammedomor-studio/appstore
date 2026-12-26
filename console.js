@@ -7,12 +7,12 @@ import {
   getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=8';
+} from '/appstore/i18n.js?v=9';
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
   compressImageToDataUrl, compressCover1200x630, computeSha256,
-  uploadApkToWorker, notifyWorker, createTelegramLinkCode,
+  uploadApkToWorker, notifyWorker, createTelegramLinkCode, fetchDevAnalytics,
   getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
   listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
   listBannedPackages, banPackage, unbanPackage,
@@ -22,7 +22,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=6';
+} from '/appstore/firebase-client.js?v=8';
 
 const BASE = '/appstore';
 
@@ -50,6 +50,7 @@ const state = {
   mySubs: [],
   myApps: [],
   myFeedbacks: [],
+  devStats: null,
   // Admin data
   allApps: [],
   allSubs: [],
@@ -68,6 +69,7 @@ const state = {
   tgLinkInfo: null,
   subType: 'new',
   profAvatar: undefined,
+  profCover: undefined,
   // Admin edit app
   editingPkg: null,
   editIcon: null,
@@ -258,6 +260,14 @@ async function loadWorkspace() {
     const pubApps = await listPublishedApps();
     state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
   } catch { state.myApps = []; }
+  if (state.storeConfig?.workerBaseUrl) {
+    fetchDevAnalytics(state.storeConfig.workerBaseUrl).then((ds) => {
+      if (ds && ds.ok) {
+        state.devStats = ds;
+        if (!state.isAdmin && state.tab === 'my') render();
+      }
+    }).catch(() => {});
+  }
 
   const hTab = getHashTab();
   if (state.isAdmin) {
@@ -361,11 +371,69 @@ function renderDeveloperConsole(root) {
   else renderDevMySubsTab(body);
 }
 
+function renderDevAnalyticsBlock(bn) {
+  const pubApps = state.myApps || [];
+  const totalDl = state.devStats?.totalDownloads ?? pubApps.reduce((s, a) => s + Number(a.downloadCount || 0), 0);
+  const rated = pubApps.filter((a) => Number(a.ratingCount || 0) > 0);
+  const avgRating = state.devStats?.avgRating ?? (rated.length ? (rated.reduce((s, a) => s + Number(a.ratingAvg || 0), 0) / rated.length) : 0);
+  const followers = Math.max(0, Number(state.profile?.followerCount || 0));
+  const days = Array.isArray(state.devStats?.days) && state.devStats.days.length
+    ? state.devStats.days
+    : Array.from({ length: 7 }, (_, i) => ({
+        date: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10),
+        downloads: 0,
+      }));
+  const maxBar = Math.max(1, ...days.map((d) => Number(d.downloads || 0)));
+  const topList = (state.devStats?.topApps && state.devStats.topApps.length)
+    ? state.devStats.topApps
+    : [...pubApps].sort((a, b) => Number(b.downloadCount || 0) - Number(a.downloadCount || 0)).slice(0, 5);
+  const maxAppDl = Math.max(1, ...topList.map((a) => Number(a.downloadCount || 0)));
+
+  return `<div class="panel" style="margin-bottom:16px;">
+    <h2 style="margin:0 0 12px;font-size:1.1rem;">${bn ? 'অ্যানালিটিক্স ও ডাউনলোড রিপোর্ট' : 'Analytics & Download Trends'}</h2>
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-val">${totalDl.toLocaleString()}</div><div class="kpi-lbl">${bn ? 'মোট ডাউনলোড' : 'Total Downloads'}</div></div>
+      <div class="kpi-card"><div class="kpi-val">${pubApps.length}</div><div class="kpi-lbl">${bn ? 'লাইভ অ্যাপ' : 'Live Apps'}</div></div>
+      <div class="kpi-card"><div class="kpi-val">${avgRating > 0 ? `★ ${Number(avgRating).toFixed(1)}` : '—'}</div><div class="kpi-lbl">${bn ? 'গড় রেটিং' : 'Avg Rating'}</div></div>
+      <div class="kpi-card"><div class="kpi-val">${followers.toLocaleString()}</div><div class="kpi-lbl">${bn ? 'ফলোয়ার' : 'Followers'}</div></div>
+    </div>
+    <div style="font-size:0.84rem;font-weight:600;color:var(--ink-secondary);">${bn ? 'গত ৭ দিনের ডাউনলোড' : 'Last 7 days downloads'}</div>
+    <div class="analytics-chart" role="img" aria-label="7-day download trend">
+      ${days.map((d) => {
+        const val = Number(d.downloads || 0);
+        const pct = Math.round((val / maxBar) * 100);
+        const lbl = String(d.date || '').slice(5);
+        return `<div class="bar-col">
+          <div class="bar-val">${val > 0 ? val : ''}</div>
+          <div class="bar-track"><div class="bar-fill" style="height:${val > 0 ? Math.max(8, pct) : 4}%;"></div></div>
+          <div class="bar-lbl">${esc(lbl)}</div>
+        </div>`;
+      }).join('')}
+    </div>
+    ${topList.length ? `
+      <div style="margin-top:16px;">
+        <div style="font-size:0.84rem;font-weight:600;color:var(--ink-secondary);">${bn ? 'জনপ্রিয় অ্যাপসমূহ' : 'Top Apps'}</div>
+        <div class="top-apps-bars">
+          ${topList.map((a) => {
+            const cnt = Number(a.downloadCount || 0);
+            const pct = Math.round((cnt / maxAppDl) * 100);
+            return `<div class="top-app-item">
+              <div class="top-app-head"><span>${esc(a.title || a.packageName)}</span><span class="mono">${cnt.toLocaleString()}</span></div>
+              <div class="top-app-track"><div class="top-app-fill" style="width:${cnt > 0 ? Math.max(4, pct) : 0}%;"></div></div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+  </div>`;
+}
+
 function renderDevMySubsTab(body) {
   const bn = state.lang === 'bn';
   const L = t(state.lang);
+  const analyticsHtml = (state.myApps?.length || state.profile) ? renderDevAnalyticsBlock(bn) : '';
   if (state.mySubs.length === 0) {
-    body.innerHTML = `<div class="empty-state">
+    body.innerHTML = `${analyticsHtml}<div class="empty-state">
       <h3 style="margin:0 0 6px;">${bn ? 'এখনো কোনো অ্যাপ সাবমিট করেননি' : 'No submissions yet'}</h3>
       <p style="margin:0 0 14px;color:var(--ink-muted);">${bn ? 'আপনার প্রথম Android APK সাবমিট করুন।' : 'Submit your first Android APK for review.'}</p>
       <button type="button" class="btn btn-primary btn-sm" id="go-submit-btn">${esc(L.submitNewBtn)}</button>
@@ -373,7 +441,7 @@ function renderDevMySubsTab(body) {
     document.getElementById('go-submit-btn')?.addEventListener('click', () => { state.tab = 'submit'; render(); });
     return;
   }
-  body.innerHTML = `<div class="panel">
+  body.innerHTML = `${analyticsHtml}<div class="panel">
     <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'আমার সাবমিশনসমূহ' : 'My Submissions'}</h2>
     ${state.mySubs.map((s) => {
       // STRICT: NEVER expose publishAfterMs or auto-approve countdown! Always show manual review message.
@@ -421,7 +489,14 @@ function renderDevProfileTab(body) {
   const avatarSrc = state.profAvatar !== undefined
     ? (state.profAvatar?.dataUrl || state.user.photoURL || '/appstore/assets/logo.png')
     : (p?.avatarDataUrl || p?.photoUrl || state.user.photoURL || '/appstore/assets/logo.png');
+  const coverSrc = state.profCover !== undefined
+    ? (state.profCover?.dataUrl || '')
+    : (p?.coverDataUrl || '');
   const liveUrl = p?.developerId ? `${BASE}/dev/${encodeURIComponent(p.developerId)}` : '';
+  const workerBase = String(state.storeConfig?.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  const shareUrl = p?.developerId
+    ? (workerBase ? `${workerBase}/og/dev/${encodeURIComponent(p.developerId)}` : `https://omor.is-a.dev${liveUrl}`)
+    : '';
   const pubApps = (state.myApps || []).filter((a) => a.status === 'published');
   let earliestMs = Infinity;
   for (const a of pubApps) {
@@ -452,16 +527,34 @@ function renderDevProfileTab(body) {
     <h2 style="margin:0 0 10px;font-size:1.15rem;">${bn ? 'ডেভেলপার প্রোফাইল' : 'Developer Profile'}</h2>
     ${liveUrl ? `<div class="notice notice-ok" style="margin-bottom:14px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
       <span>${bn ? 'পাবলিক প্রোফাইল:' : 'Public profile:'} <strong class="mono">https://omor.is-a.dev${esc(liveUrl)}</strong></span>
-      <a class="btn btn-outline btn-sm" href="${esc(liveUrl)}" target="_blank">${bn ? 'দেখুন' : 'Open'}</a>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" class="btn btn-outline btn-sm" id="copy-prof-share-btn" data-url="${esc(shareUrl)}">${bn ? 'শেয়ার লিংক কপি (প্রিভিউসহ)' : 'Copy Share Link'}</button>
+        <a class="btn btn-outline btn-sm" href="${esc(liveUrl)}" target="_blank">${bn ? 'দেখুন' : 'Open'}</a>
+      </div>
     </div>` : `<div class="notice" style="margin-bottom:14px;">${bn ? 'অ্যাপ সাবমিট করার আগে একটি ইউনিক ইউজারনেম (Developer ID) তৈরি করুন।' : 'Create a unique Developer ID before submitting apps.'}</div>`}
     ${verifyBanner}
 
     <form id="dev-profile-form">
+      <div style="margin-bottom:16px;">
+        <div class="dev-cover-preview" id="prof-cover-box" style="margin-bottom:10px;">
+          ${coverSrc ? `<img id="prof-cover-preview" src="${esc(coverSrc)}" alt="Cover banner" />` : `<img id="prof-cover-preview" src="" alt="" style="display:none;" />`}
+          <img id="prof-avatar-preview-ov" class="dev-cover-avatar-ov" src="${esc(avatarSrc)}" alt="Avatar overlay" />
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+            ${bn ? 'ব্যাকগ্রাউন্ড কভার আপলোড (১৬:৯)' : 'Upload Background Cover (16:9)'}
+            <input type="file" id="prof-cover-input" accept="image/*" hidden />
+          </label>
+          <button type="button" class="btn btn-outline btn-sm" id="prof-cover-remove" style="${coverSrc ? '' : 'display:none;'}">${bn ? 'কভার মুছুন' : 'Remove Cover'}</button>
+          <span class="form-hint" id="prof-cover-hint">${bn ? '১৬:৯ (1200×630) · সোশ্যাল মিডিয়া প্রিভিউতে দেখা যাবে' : '16:9 (1200×630) · Shown on profile & social previews'}</span>
+        </div>
+      </div>
+
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-bottom:16px;">
         <img id="prof-avatar-preview" src="${esc(avatarSrc)}" alt="Avatar" style="width:72px;height:72px;border-radius:999px;object-fit:cover;border:2px solid var(--border);" />
         <div>
           <label class="btn btn-outline btn-sm" style="cursor:pointer;">
-            ${bn ? 'ছবি আপলোড (কম KB)' : 'Upload Avatar (Low KB)'}
+            ${bn ? 'প্রোফাইল ছবি আপলোড (কম KB)' : 'Upload Avatar (Low KB)'}
             <input type="file" id="prof-avatar-input" accept="image/*" hidden />
           </label>
           <div class="form-hint" id="prof-avatar-hint" style="margin-top:4px;">JPEG · max ~35 KB</div>
@@ -532,6 +625,38 @@ function renderDevProfileTab(body) {
     </div>
   </div>` : ''}`;
 
+  document.getElementById('copy-prof-share-btn')?.addEventListener('click', async (e) => {
+    const url = e.currentTarget.dataset.url || '';
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); showToast(bn ? 'শেয়ার লিংক কপি হয়েছে!' : 'Share link copied!'); }
+    catch { showToast(url); }
+  });
+
+  document.getElementById('prof-cover-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const comp = await compressCover1200x630(file, 95000);
+      state.profCover = comp;
+      const img = document.getElementById('prof-cover-preview');
+      if (img) { img.src = comp.dataUrl; img.style.display = 'block'; }
+      const rem = document.getElementById('prof-cover-remove');
+      if (rem) rem.style.display = '';
+      const hint = document.getElementById('prof-cover-hint');
+      if (hint) hint.textContent = `1200×630 JPEG · ${kbLabel(comp.byteSize)}`;
+    } catch (err) { showToast(err.message); }
+  });
+
+  document.getElementById('prof-cover-remove')?.addEventListener('click', () => {
+    state.profCover = null;
+    const img = document.getElementById('prof-cover-preview');
+    if (img) { img.src = ''; img.style.display = 'none'; }
+    const rem = document.getElementById('prof-cover-remove');
+    if (rem) rem.style.display = 'none';
+    const hint = document.getElementById('prof-cover-hint');
+    if (hint) hint.textContent = bn ? 'সেভ করলে কভার মুছে যাবে' : 'Cover will be removed when saved';
+  });
+
   document.getElementById('prof-avatar-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -539,6 +664,8 @@ function renderDevProfileTab(body) {
       const comp = await compressImageToDataUrl(file, { maxW: 256, maxH: 256, maxBytes: 38000, quality: 0.78 });
       state.profAvatar = comp;
       document.getElementById('prof-avatar-preview').src = comp.dataUrl;
+      const ov = document.getElementById('prof-avatar-preview-ov');
+      if (ov) ov.src = comp.dataUrl;
       document.getElementById('prof-avatar-hint').textContent = `Compressed: ${kbLabel(comp.byteSize)}`;
     } catch (err) { showToast(err.message); }
   });
@@ -592,11 +719,13 @@ function renderDevProfileTab(body) {
             bio: document.getElementById('pf-bio').value.trim(),
             website: document.getElementById('pf-web').value.trim(),
             avatarDataUrl: state.profAvatar !== undefined ? state.profAvatar.dataUrl : undefined,
+            coverDataUrl: state.profCover !== undefined ? (state.profCover ? state.profCover.dataUrl : '') : undefined,
             socialLinks,
             whatsapp: document.getElementById('pf-wa').value.trim(),
             telegramUsername: document.getElementById('pf-tg-user').value.trim(),
           });
           state.profAvatar = undefined;
+          state.profCover = undefined;
           state.profile = await getDeveloperProfile(state.user.uid);
           state.priv = await getDeveloperPrivate(state.user.uid);
         }
