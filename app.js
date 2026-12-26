@@ -21,6 +21,8 @@ import {
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
+const DL_CONSENT_KEY = 'miniappstorebd_dl_consent';
+const CACHE_KEY = 'miniappstorebd_cache_v1';
 const BASE = '/appstore';
 
 const SOCIAL_LABELS = {
@@ -41,6 +43,8 @@ const state = {
     accountName: 'MiniAppStoreBD',
     siteUrl: 'https://omor.is-a.dev/appstore',
     ghBuilderUrl: 'https://ghbuilder.web.app/',
+    telegramChannelUrl: 'https://t.me/MiniAppStoreBD',
+    whatsappGroupUrl: 'https://chat.whatsapp.com/CVGu7DMyBsy2gBKYfUwzpy?s=cl&p=a&iam=2',
     logo: 'assets/logo.png',
     defaultOgImage: 'assets/default-og.jpg',
     categories: ['All', 'Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games'],
@@ -56,6 +60,7 @@ const state = {
   defaultOgSrc: '/appstore/assets/default-og.jpg',
   apps: [],
   appsByPkg: new Map(),
+  shuffleOrder: new Map(),
   developersById: new Map(),
   developersByUid: new Map(),
   mediaCache: new Map(),
@@ -158,7 +163,8 @@ function parseRoute() {
   if (sub === '/' || sub === '') return { view: 'home', tab: 'discover' };
   if (sub === '/charts') return { view: 'home', tab: 'charts' };
   if (sub === '/saved') return { view: 'home', tab: 'saved' };
-  if (sub === '/publish') return { view: 'publish', tab: 'publish' };
+  if (sub === '/settings') return { view: 'settings', tab: 'settings' };
+  if (sub === '/publish') return { view: 'publish', tab: 'settings' };
   const apkMatch = sub.match(/^\/apk\/([^/]+)$/);
   if (apkMatch) return { view: 'apk', packageName: decodeURIComponent(apkMatch[1]).toLowerCase() };
   const devMatch = sub.match(/^\/dev\/([^/]+)$/);
@@ -214,15 +220,15 @@ function syncChrome() {
   }
 
   const route = parseRoute();
-  const curTab = route.view === 'publish' ? 'publish' : (route.view === 'home' ? (route.tab || 'discover') : '');
+  const curTab = (route.view === 'settings' || route.view === 'publish') ? 'settings' : (route.view === 'home' ? (route.tab || 'discover') : '');
   state.activeTab = route.tab || 'discover';
   const mapLabels = {
     discover: L.tabDiscover,
     charts: L.tabCharts,
     saved: L.tabSaved,
-    publish: L.tabPublish,
+    settings: L.tabSettings,
   };
-  for (const key of ['discover', 'charts', 'saved', 'publish']) {
+  for (const key of ['discover', 'charts', 'saved', 'settings']) {
     const desk = document.getElementById(`desk-tab-${key}`);
     if (desk) {
       desk.textContent = mapLabels[key];
@@ -238,22 +244,6 @@ function syncChrome() {
 
   const copyEl = document.getElementById('footer-copy');
   if (copyEl) copyEl.textContent = `© ${new Date().getFullYear()} ${state.store.accountName || L.accountName} · ${state.store.name || L.storeName}`;
-  const pubEl = document.getElementById('footer-publish-link');
-  if (pubEl) pubEl.textContent = L.footerPublish;
-  const fbEl = document.getElementById('footer-feedback-btn');
-  if (fbEl) fbEl.textContent = L.footerFeedback;
-  const tgEl = document.getElementById('footer-tg-link');
-  if (tgEl) {
-    tgEl.setAttribute('aria-label', L.footerTelegram);
-    tgEl.setAttribute('title', L.footerTelegram);
-    if (state.store.telegramChannelUrl) tgEl.setAttribute('href', safeUrl(state.store.telegramChannelUrl));
-  }
-  const waEl = document.getElementById('footer-wa-link');
-  if (waEl) {
-    waEl.setAttribute('aria-label', L.footerWhatsapp);
-    waEl.setAttribute('title', L.footerWhatsapp);
-    if (state.store.whatsappGroupUrl) waEl.setAttribute('href', safeUrl(state.store.whatsappGroupUrl));
-  }
 
   renderAuthSlot();
 }
@@ -380,28 +370,79 @@ function sortApps(list, sortKey) {
   return arr.sort((a, b) => (b.updatedSec - a.updatedSec) || (b.createdSec - a.createdSec));
 }
 
-async function loadData() {
-  // 1) Fast static JSON baseline
-  try {
-    const sRes = await fetch(`${BASE}/data/store.json`, { cache: 'no-store' });
-    if (sRes.ok) {
-      const s = await sRes.json();
-      state.store = {
-        ...state.store,
-        name: (s.name && !/omor app store/i.test(s.name)) ? s.name : 'App Store',
-        accountName: s.accountName || state.store.accountName,
-        siteUrl: s.siteUrl || state.store.siteUrl,
-        ghBuilderUrl: s.ghBuilderUrl || state.store.ghBuilderUrl,
-        categories: Array.isArray(s.categories) && s.categories.length ? s.categories : state.store.categories,
-        logo: s.logo || state.store.logo,
-        defaultOgImage: s.defaultOgImage || state.store.defaultOgImage,
-      };
-      state.logoSrc = assetUrl(state.store.logo) || '/appstore/assets/logo.png';
-      state.defaultOgSrc = assetUrl(state.store.defaultOgImage) || '/appstore/assets/default-og.jpg';
+function seedShuffleOrder(apps) {
+  for (const app of apps) {
+    if (!state.shuffleOrder.has(app.packageName)) {
+      state.shuffleOrder.set(app.packageName, Math.random());
     }
-  } catch {}
+  }
+}
 
-  const merged = new Map();
+function hydrateCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return false;
+    if (raw.store && typeof raw.store === 'object') {
+      state.store = { ...state.store, ...raw.store };
+    }
+    if (raw.logoSrc) state.logoSrc = raw.logoSrc;
+    if (Array.isArray(raw.apps)) {
+      const m = new Map();
+      for (const a of raw.apps) {
+        if (a?.packageName) m.set(a.packageName, a);
+      }
+      state.appsByPkg = m;
+      state.apps = [...m.values()];
+      seedShuffleOrder(state.apps);
+    }
+    if (Array.isArray(raw.devs)) {
+      for (const d of raw.devs) {
+        if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
+        if (d?.uid) state.developersByUid.set(d.uid, d);
+      }
+    }
+    return state.apps.length > 0 || Boolean(raw.store);
+  } catch {
+    return false;
+  }
+}
+
+function persistCache() {
+  try {
+    const slimApps = state.apps.map((a) => ({
+      ...a,
+      iconUrl: /^data:/i.test(a.iconUrl || '') ? '' : a.iconUrl,
+      ogImageUrl: /^data:/i.test(a.ogImageUrl || '') ? '' : a.ogImageUrl,
+    }));
+    const slimDevs = [...state.developersByUid.values()].map((d) => ({
+      ...d,
+      avatarDataUrl: '',
+    }));
+    localStorage.setItem(CACHE_KEY, JSON.stringify({
+      ts: Date.now(),
+      store: {
+        name: state.store.name,
+        accountName: state.store.accountName,
+        taglineEn: state.store.taglineEn || '',
+        taglineBn: state.store.taglineBn || '',
+        ghBuilderUrl: state.store.ghBuilderUrl,
+        workerBaseUrl: state.store.workerBaseUrl || '',
+        telegramChannelUrl: state.store.telegramChannelUrl,
+        whatsappGroupUrl: state.store.whatsappGroupUrl,
+        betaLabel: state.store.betaLabel !== false,
+        categories: state.store.categories,
+        featuredPkg: state.store.featuredPkg,
+        editorsPicks: state.store.editorsPicks,
+        maintenanceMode: state.store.maintenanceMode,
+      },
+      logoSrc: /^data:/i.test(state.logoSrc || '') && state.logoSrc.length > 40000 ? '/appstore/assets/logo.png' : state.logoSrc,
+      apps: slimApps,
+      devs: slimDevs,
+    }));
+  } catch {}
+}
+
+async function loadData() {
   const isLegacyDummy = (r) => {
     const icon = String(r?.icon || r?.iconUrl || '');
     const title = String(r?.title || '').trim();
@@ -410,85 +451,98 @@ async function loadData() {
     if (/^(deepfocus|vplayer|tv remote)$/i.test(title) && /muhammed omor/i.test(dev)) return true;
     return false;
   };
-  try {
-    const aRes = await fetch(`${BASE}/data/apps.json`, { cache: 'no-store' });
-    if (aRes.ok) {
-      const arr = await aRes.json();
-      if (Array.isArray(arr)) {
-        for (const r of arr) {
-          if (isLegacyDummy(r)) continue;
-          const norm = normalizeApp(r);
-          if (norm && norm.status !== 'hidden' && norm.status !== 'banned' && norm.status !== 'draft') {
-            merged.set(norm.packageName, norm);
-          }
-        }
-      }
-    }
-  } catch {}
 
-  try {
-    const dRes = await fetch(`${BASE}/data/developers.json`, { cache: 'no-store' });
-    if (dRes.ok) {
-      const devs = await dRes.json();
-      if (Array.isArray(devs)) {
-        for (const d of devs) {
-          if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
-          if (d?.uid) state.developersByUid.set(d.uid, d);
-        }
-      }
-    }
-  } catch {}
+  // Run static baselines AND live Firestore reads in PARALLEL (no serial waterfalls, skip unused default_og on Home!)
+  const [sRes, aRes, dRes, cfgRes, logoRes, liveAppsRes, liveDevsRes] = await Promise.allSettled([
+    fetch(`${BASE}/data/store.json`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${BASE}/data/apps.json`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${BASE}/data/developers.json`).then((r) => (r.ok ? r.json() : null)),
+    getStoreConfig(),
+    getStoreAsset('logo'),
+    listPublishedApps(),
+    listAllDevelopers(),
+  ]);
 
-  // 2) Live Firestore overlays (instant updates without rebuilding!)
-  try {
-    const [cfg, logoAsset, ogAsset, liveApps, liveDevs] = await Promise.all([
-      getStoreConfig(),
-      getStoreAsset('logo'),
-      getStoreAsset('default_og'),
-      listPublishedApps(),
-      listAllDevelopers(),
-    ]);
-    if (cfg) {
-      state.store = {
-        ...state.store,
-        name: cfg.name || state.store.name,
-        accountName: cfg.accountName || state.store.accountName,
-        taglineEn: cfg.taglineEn || '',
-        taglineBn: cfg.taglineBn || '',
-        descEn: cfg.descEn || '',
-        descBn: cfg.descBn || '',
-        ghBuilderUrl: cfg.ghBuilderUrl || state.store.ghBuilderUrl,
-        workerBaseUrl: cfg.workerBaseUrl || '',
-        betaLabel: cfg.betaLabel !== false,
-        categories: Array.isArray(cfg.categories) && cfg.categories.length ? (cfg.categories[0] === 'All' ? cfg.categories : ['All', ...cfg.categories]) : state.store.categories,
-        featuredPkg: cfg.featuredPkg || '',
-        editorsPicks: Array.isArray(cfg.editorsPicks) ? cfg.editorsPicks : [],
-        maintenanceMode: Boolean(cfg.maintenanceMode),
-        termsEn: cfg.termsEn || DEFAULT_TERMS.en,
-        termsBn: cfg.termsBn || DEFAULT_TERMS.bn,
-        privacyEn: cfg.privacyEn || DEFAULT_PRIVACY.en,
-        privacyBn: cfg.privacyBn || DEFAULT_PRIVACY.bn,
-      };
-      if (cfg.logoUrl) state.logoSrc = assetUrl(cfg.logoUrl);
-      if (cfg.ogImageUrl) state.defaultOgSrc = assetUrl(cfg.ogImageUrl);
-    }
-    if (logoAsset?.dataUrl) state.logoSrc = logoAsset.dataUrl;
-    if (ogAsset?.dataUrl) state.defaultOgSrc = ogAsset.dataUrl;
+  const s = sRes.status === 'fulfilled' ? sRes.value : null;
+  if (s) {
+    state.store = {
+      ...state.store,
+      name: (s.name && !/omor app store/i.test(s.name)) ? s.name : 'App Store',
+      accountName: s.accountName || state.store.accountName,
+      siteUrl: s.siteUrl || state.store.siteUrl,
+      ghBuilderUrl: s.ghBuilderUrl || state.store.ghBuilderUrl,
+      telegramChannelUrl: s.telegramChannelUrl || state.store.telegramChannelUrl,
+      whatsappGroupUrl: s.whatsappGroupUrl || state.store.whatsappGroupUrl,
+      categories: Array.isArray(s.categories) && s.categories.length ? s.categories : state.store.categories,
+      logo: s.logo || state.store.logo,
+      defaultOgImage: s.defaultOgImage || state.store.defaultOgImage,
+    };
+    state.logoSrc = assetUrl(state.store.logo) || '/appstore/assets/logo.png';
+    state.defaultOgSrc = assetUrl(state.store.defaultOgImage) || '/appstore/assets/default-og.jpg';
+  }
 
-    for (const r of liveApps || []) {
+  const merged = new Map();
+  const staticApps = aRes.status === 'fulfilled' ? aRes.value : null;
+  if (Array.isArray(staticApps)) {
+    for (const r of staticApps) {
+      if (isLegacyDummy(r)) continue;
       const norm = normalizeApp(r);
-      if (norm && norm.status === 'published') merged.set(norm.packageName, norm);
+      if (norm && norm.status !== 'hidden' && norm.status !== 'banned' && norm.status !== 'draft') {
+        merged.set(norm.packageName, norm);
+      }
     }
-    for (const d of liveDevs || []) {
+  }
+  const staticDevs = dRes.status === 'fulfilled' ? dRes.value : null;
+  if (Array.isArray(staticDevs)) {
+    for (const d of staticDevs) {
       if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
       if (d?.uid) state.developersByUid.set(d.uid, d);
     }
-  } catch (err) {
-    console.warn('Live Firestore overlay unavailable:', err);
+  }
+
+  const cfg = cfgRes.status === 'fulfilled' ? cfgRes.value : null;
+  if (cfg) {
+    state.store = {
+      ...state.store,
+      name: cfg.name || state.store.name,
+      accountName: cfg.accountName || state.store.accountName,
+      taglineEn: cfg.taglineEn || '',
+      taglineBn: cfg.taglineBn || '',
+      descEn: cfg.descEn || '',
+      descBn: cfg.descBn || '',
+      ghBuilderUrl: cfg.ghBuilderUrl || state.store.ghBuilderUrl,
+      workerBaseUrl: cfg.workerBaseUrl || '',
+      betaLabel: cfg.betaLabel !== false,
+      categories: Array.isArray(cfg.categories) && cfg.categories.length ? (cfg.categories[0] === 'All' ? cfg.categories : ['All', ...cfg.categories]) : state.store.categories,
+      featuredPkg: cfg.featuredPkg || '',
+      editorsPicks: Array.isArray(cfg.editorsPicks) ? cfg.editorsPicks : [],
+      maintenanceMode: Boolean(cfg.maintenanceMode),
+      termsEn: cfg.termsEn || DEFAULT_TERMS.en,
+      termsBn: cfg.termsBn || DEFAULT_TERMS.bn,
+      privacyEn: cfg.privacyEn || DEFAULT_PRIVACY.en,
+      privacyBn: cfg.privacyBn || DEFAULT_PRIVACY.bn,
+    };
+    if (cfg.logoUrl) state.logoSrc = assetUrl(cfg.logoUrl);
+    if (cfg.ogImageUrl) state.defaultOgSrc = assetUrl(cfg.ogImageUrl);
+  }
+  const logoAsset = logoRes.status === 'fulfilled' ? logoRes.value : null;
+  if (logoAsset?.dataUrl) state.logoSrc = logoAsset.dataUrl;
+
+  const liveApps = liveAppsRes.status === 'fulfilled' ? liveAppsRes.value : [];
+  for (const r of liveApps || []) {
+    const norm = normalizeApp(r);
+    if (norm && norm.status === 'published') merged.set(norm.packageName, norm);
+  }
+  const liveDevs = liveDevsRes.status === 'fulfilled' ? liveDevsRes.value : [];
+  for (const d of liveDevs || []) {
+    if (d?.developerId) state.developersById.set(d.developerId.toLowerCase(), d);
+    if (d?.uid) state.developersByUid.set(d.uid, d);
   }
 
   state.appsByPkg = merged;
   state.apps = [...merged.values()];
+  seedShuffleOrder(state.apps);
+  persistCache();
 
   // Preload icons for visible apps in background (bounded)
   const firstBatch = state.apps.slice(0, 12);
@@ -560,7 +614,9 @@ function renderHome() {
     return [app.title, app.shortDesc, app.packageName, app.developerName, app.category, ...(app.tags || [])]
       .join(' ').toLowerCase().includes(q);
   });
-  filtered = sortApps(filtered, 'newest');
+  // Home shows all apps in a fresh per-session random order (stable within the current visit)
+  seedShuffleOrder(filtered);
+  filtered = [...filtered].sort((a, b) => (state.shuffleOrder.get(a.packageName) || 0) - (state.shuffleOrder.get(b.packageName) || 0));
 
   const showHeroSections = !q && state.category === 'All' && state.apps.length > 0;
   const featuredApp = showHeroSections
@@ -765,12 +821,13 @@ async function renderAppDetail(pkg) {
   }
 
   setDocumentTitle(`${app.title} APK v${app.version} — ${state.store.name}`, app.shortDesc);
+  const hasWorker = Boolean(String(state.store.workerBaseUrl || '').trim());
   const [media, dlCount, reviews] = await Promise.all([
     ensureAppMedia(app.packageName),
-    ensureDlCount(app.packageName, app.downloadCount),
+    hasWorker ? Promise.resolve(Number(app.downloadCount || 0)) : ensureDlCount(app.packageName, app.downloadCount),
     listReviews(app.packageName),
   ]);
-  app.downloadCount = Math.max(app.downloadCount, dlCount);
+  app.downloadCount = Math.max(Number(app.downloadCount || 0), Number(dlCount || 0));
 
   const icon = resolveAppIcon(app);
   const ogImg = resolveAppOg(app);
@@ -896,7 +953,7 @@ async function renderAppDetail(pkg) {
             <div class="info-row"><dt>${esc(L.versionLabel)}</dt><dd>${esc(app.version)}</dd></div>
             <div class="info-row"><dt>${esc(L.requiresLabel)}</dt><dd>${esc(app.minAndroid)}</dd></div>
             ${app.updatedDate ? `<div class="info-row"><dt>${esc(L.updatedLabel)}</dt><dd>${esc(app.updatedDate)}</dd></div>` : ''}
-            ${app.sha256 ? `<div class="info-row"><dt>SHA-256</dt><dd><button type="button" class="btn btn-outline btn-sm" id="copy-sha-btn">${esc(L.copySha)}</button></dd></div>` : ''}
+            <div class="info-row"><dt>Security</dt><dd><span class="verified-apk-pill">✓ ${esc(L.verifiedApk)}</span></dd></div>
           </dl>
         </section>
 
@@ -922,39 +979,70 @@ async function renderAppDetail(pkg) {
     ` : ''}
   `;
 
-  // Bind Download with 100%-completed ReadableStream tracking
+  // Bind Download with 1-time Download Consent & single-source Worker counting
   document.getElementById('install-apk-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const slot = document.getElementById('dl-progress-slot');
-    btn.disabled = true;
-    slot.innerHTML = `<div class="notice" style="margin-top:10px;">
-      <div id="dl-status-txt">${esc(L.downloading)}...</div>
-      <div class="progress-track"><div class="progress-fill" id="dl-fill" style="width:2%;"></div></div>
-    </div>`;
-    const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
-    const dlUrl = workerBase ? `${workerBase}/download/${encodeURIComponent(app.packageName)}` : app.downloadUrl;
-    const res = await downloadApkWithTracking({
-      url: dlUrl,
-      filename: `${app.packageName}-v${app.version}.apk`,
-      packageName: app.packageName,
-      version: app.version,
-      onProgress: ({ received, total, pct }) => {
-        const txt = document.getElementById('dl-status-txt');
-        const fill = document.getElementById('dl-fill');
-        if (txt) txt.textContent = total ? `${L.downloading}: ${pct}% (${formatBytes(received)} / ${formatBytes(total)})` : `${L.downloading}: ${formatBytes(received)}`;
-        if (fill && pct !== null) fill.style.width = `${pct}%`;
-      },
-    });
-    btn.disabled = false;
-    if (res.mode === 'tracked') {
-      slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
-      const newCount = await getCompletedDownloadCount(app.packageName);
-      state.dlCountCache.set(app.packageName, Math.max(newCount, app.downloadCount));
-      const cntEl = document.getElementById('live-dl-count');
-      if (cntEl) cntEl.textContent = formatNum(state.dlCountCache.get(app.packageName));
-    } else {
-      slot.innerHTML = `<div class="notice" style="margin-top:10px;">${esc(L.directFallback)}</div>`;
+    const startDownload = async () => {
+      const slot = document.getElementById('dl-progress-slot');
+      btn.disabled = true;
+      slot.innerHTML = `<div class="notice" style="margin-top:10px;">
+        <div id="dl-status-txt">${esc(L.downloading)}...</div>
+        <div class="progress-track"><div class="progress-fill" id="dl-fill" style="width:2%;"></div></div>
+      </div>`;
+      const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+      const dlUrl = workerBase ? `${workerBase}/download/${encodeURIComponent(app.packageName)}` : app.downloadUrl;
+      const res = await downloadApkWithTracking({
+        url: dlUrl,
+        filename: `${app.packageName}-v${app.version}.apk`,
+        packageName: app.packageName,
+        version: app.version,
+        skipClientCount: Boolean(workerBase),
+        onProgress: ({ received, total, pct }) => {
+          const txt = document.getElementById('dl-status-txt');
+          const fill = document.getElementById('dl-fill');
+          if (txt) txt.textContent = total ? `${L.downloading}: ${pct}% (${formatBytes(received)} / ${formatBytes(total)})` : `${L.downloading}: ${formatBytes(received)}`;
+          if (fill && pct !== null) fill.style.width = `${pct}%`;
+        },
+      });
+      btn.disabled = false;
+      if (res.mode === 'tracked') {
+        slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
+        if (workerBase) {
+          setTimeout(async () => {
+            try {
+              const sr = await fetch(`${workerBase}/stats/app/${encodeURIComponent(app.packageName)}`);
+              if (sr.ok) {
+                const sd = await sr.json();
+                const cnt = Number(sd.downloadCount || 0);
+                if (cnt > 0) {
+                  app.downloadCount = cnt;
+                  state.dlCountCache.set(app.packageName, cnt);
+                  const cntEl = document.getElementById('live-dl-count');
+                  if (cntEl) cntEl.textContent = formatNum(cnt);
+                }
+              }
+            } catch {}
+          }, 900);
+        } else {
+          const newCount = await getCompletedDownloadCount(app.packageName);
+          state.dlCountCache.set(app.packageName, Math.max(newCount, app.downloadCount));
+          const cntEl = document.getElementById('live-dl-count');
+          if (cntEl) cntEl.textContent = formatNum(state.dlCountCache.get(app.packageName));
+        }
+      } else {
+        slot.innerHTML = `<div class="notice" style="margin-top:10px;">${esc(L.directFallback)}</div>`;
+      }
+    };
+
+    const allowed = (() => { try { return localStorage.getItem(DL_CONSENT_KEY) === '1'; } catch { return true; } })();
+    if (!allowed) {
+      openDownloadConsentModal(() => {
+        try { localStorage.setItem(DL_CONSENT_KEY, '1'); } catch {}
+        startDownload();
+      });
+      return;
     }
+    startDownload();
   });
 
   // Wishlist toggle
@@ -963,12 +1051,9 @@ async function renderAppDetail(pkg) {
     e.currentTarget.textContent = nowSaved ? `✓ ${L.savedBtn}` : `+ ${L.saveBtn}`;
   });
 
-  // Copy link / SHA-256 / QR / Report
+  // Copy link / QR / Report
   document.getElementById('copy-link-btn')?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(shareUrl); showToast(L.linkCopied); } catch { showToast(shareUrl); }
-  });
-  document.getElementById('copy-sha-btn')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(app.sha256); showToast(L.shaCopied); } catch { showToast(app.sha256); }
   });
   document.getElementById('qr-btn')?.addEventListener('click', () => openQrModal(app.title, shareUrl, ogImg));
   document.getElementById('report-app-btn')?.addEventListener('click', () => openReportModal(app.packageName, app.title));
@@ -1324,6 +1409,225 @@ function openLightbox(images, startIndex = 0) {
   document.body.appendChild(el);
 }
 
+function openDownloadConsentModal(onAllow) {
+  const L = t(state.lang);
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  const close = () => wrap.remove();
+  wrap.innerHTML = `<div class="modal-box" style="text-align:center;">
+    <div class="consent-hero">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+    </div>
+    <h3>${esc(L.dlConsentTitle)}</h3>
+    <p style="margin:0 0 10px;color:var(--ink-secondary);font-size:0.9rem;line-height:1.55;">${esc(L.dlConsentBody)}</p>
+    <p style="margin:0 0 14px;color:var(--ink-muted);font-size:0.8rem;">${esc(L.dlConsentNote)}</p>
+    <div class="modal-actions" style="justify-content:center;">
+      <button type="button" class="btn btn-outline btn-sm" id="dlc-cancel">${esc(L.dlConsentCancel)}</button>
+      <button type="button" class="btn btn-primary btn-sm" id="dlc-allow">${esc(L.dlConsentAllow)}</button>
+    </div>
+  </div>`;
+  wrap.querySelector('#dlc-cancel').addEventListener('click', close);
+  wrap.querySelector('#dlc-allow').addEventListener('click', () => { close(); onAllow(); });
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  document.body.appendChild(wrap);
+}
+
+function openInfoModal(title, contentLines) {
+  const bn = state.lang === 'bn';
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  const close = () => wrap.remove();
+  const body = Array.isArray(contentLines)
+    ? `<ul class="policy-list" style="margin:8px 0 0;">${contentLines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+    : `<p style="margin:8px 0 0;color:var(--ink-secondary);font-size:0.9rem;line-height:1.6;">${esc(contentLines)}</p>`;
+  wrap.innerHTML = `<div class="modal-box">
+    <h3>${esc(title)}</h3>
+    ${body}
+    <div class="modal-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="info-ok">${bn ? 'ঠিক আছে' : 'Close'}</button>
+    </div>
+  </div>`;
+  wrap.querySelector('#info-ok').addEventListener('click', close);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  document.body.appendChild(wrap);
+}
+
+function renderSettingsPage() {
+  const L = t(state.lang);
+  const bn = state.lang === 'bn';
+  const root = document.getElementById('app-root');
+  setDocumentTitle(`${L.settingsTitle} — ${state.store.name}`);
+  const dlAllowed = (() => { try { return localStorage.getItem(DL_CONSENT_KEY) === '1'; } catch { return false; } })();
+  const terms = String(bn ? (state.store.termsBn || DEFAULT_TERMS.bn) : (state.store.termsEn || DEFAULT_TERMS.en)).split('\n').filter(Boolean);
+  const privacy = String(bn ? (state.store.privacyBn || DEFAULT_PRIVACY.bn) : (state.store.privacyEn || DEFAULT_PRIVACY.en)).split('\n').filter(Boolean);
+  const tgUrl = safeUrl(state.store.telegramChannelUrl || 'https://t.me/MiniAppStoreBD');
+  const waUrl = safeUrl(state.store.whatsappGroupUrl || 'https://chat.whatsapp.com/CVGu7DMyBsy2gBKYfUwzpy?s=cl&p=a&iam=2');
+  const ghbUrl = safeUrl(state.store.ghBuilderUrl || 'https://ghbuilder.web.app/');
+
+  const userPhoto = state.user ? safeUrl(state.user.photoURL) : '';
+  root.innerHTML = `<div class="settings-wrap">
+    <div class="settings-header"><h1>${esc(L.settingsTitle)}</h1></div>
+
+    <div class="settings-card">
+      <div class="settings-account-card">
+        ${userPhoto
+          ? `<img class="settings-account-avatar" src="${esc(userPhoto)}" alt="" referrerpolicy="no-referrer" />`
+          : `<div class="settings-account-avatar">👤</div>`}
+        <div class="settings-account-info">
+          <p class="settings-account-name">${esc(state.user ? (state.user.displayName || state.user.email || 'Account') : L.settingsAccount)}</p>
+          <p class="settings-account-sub">${esc(state.user ? (state.user.email || '') : L.settingsSignInSub)}</p>
+        </div>
+        ${state.user
+          ? `<button type="button" class="btn btn-outline btn-sm" id="set-signout-btn">${esc(L.signOut)}</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" id="set-signin-btn">${esc(L.signInGoogle)}</button>`}
+      </div>
+    </div>
+
+    <div>
+      <div class="settings-section-title">${esc(L.settingsDeveloper)}</div>
+      <div class="settings-card">
+        <a class="settings-row" href="${BASE}/publish/" data-nav="${BASE}/publish/">
+          <span class="settings-row-icon accent">🚀</span>
+          <span class="settings-row-body">
+            <span>${esc(L.footerPublish)}</span>
+            <span class="settings-row-sub">${bn ? 'ডেভেলপার আইডি খুলুন ও অ্যাপ সাবমিট করুন' : 'Create Developer ID & submit your APK'}</span>
+          </span>
+          <span class="settings-row-chev">›</span>
+        </a>
+        <a class="settings-row" href="${BASE}/console/">
+          <span class="settings-row-icon">🛠️</span>
+          <span class="settings-row-body">
+            <span>${esc(L.consoleTitle)}</span>
+            <span class="settings-row-sub">${bn ? 'অ্যাপ, প্রোফাইল ও বট ম্যানেজ করুন' : 'Manage apps, profile & bot link'}</span>
+          </span>
+          <span class="settings-row-chev">›</span>
+        </a>
+        <button type="button" class="settings-row" id="set-feedback-btn">
+          <span class="settings-row-icon">💬</span>
+          <span class="settings-row-body">
+            <span>${esc(L.footerFeedback)}</span>
+            <span class="settings-row-sub">${bn ? 'শুধুমাত্র ডেভেলপার অ্যাকাউন্টের জন্য' : 'Developer accounts only'}</span>
+          </span>
+          <span class="settings-row-chev">›</span>
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="settings-section-title">${esc(L.settingsPrefs)}</div>
+      <div class="settings-card">
+        <div class="settings-row" id="set-theme-row" role="button" tabindex="0">
+          <span class="settings-row-icon">${state.theme === 'dark' ? '🌙' : '☀️'}</span>
+          <span class="settings-row-body">
+            <span>${esc(L.settingsTheme)}</span>
+            <span class="settings-row-sub">${state.theme === 'dark' ? 'Dark' : 'Light'}</span>
+          </span>
+          <button type="button" class="switch-btn ${state.theme === 'dark' ? 'on' : ''}" id="set-theme-switch" aria-label="Toggle dark mode"></button>
+        </div>
+        <div class="settings-row">
+          <span class="settings-row-icon">🌐</span>
+          <span class="settings-row-body"><span>${esc(L.settingsLang)}</span></span>
+          <div class="lang-toggle" role="group" aria-label="Language">
+            <button type="button" class="lang-btn ${state.lang === 'en' ? 'active' : ''}" data-lang="en">EN</button>
+            <button type="button" class="lang-btn ${state.lang === 'bn' ? 'active' : ''}" data-lang="bn">বাংলা</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <span class="settings-row-icon">⬇️</span>
+          <span class="settings-row-body">
+            <span>${esc(L.settingsDlReset)}</span>
+            <span class="settings-row-sub">${esc(dlAllowed ? L.settingsDlAllowed : L.settingsDlAsk)}</span>
+          </span>
+          ${dlAllowed ? `<button type="button" class="btn btn-outline btn-sm" id="set-reset-dl">${esc(L.settingsResetBtn)}</button>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="settings-section-title">${esc(L.settingsCommunity)}</div>
+      <div class="settings-card">
+        <a class="settings-row" href="${esc(tgUrl)}" target="_blank" rel="noopener noreferrer">
+          <span class="settings-row-icon tg">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M21.9 4.6a1.1 1.1 0 0 0-1.5-1.1L2.6 10.6a1 1 0 0 0 .1 1.9l4.5 1.4 1.7 5.4a.9.9 0 0 0 1.6.3l2.6-2.8 4.6 3.4a1.1 1.1 0 0 0 1.7-.7l2.5-14.9ZM8.5 13.3l9.2-5.7-7.1 7.3-.3 3.2-1.8-4.8Z"/></svg>
+          </span>
+          <span class="settings-row-body">
+            <span>${esc(L.footerTelegram)}</span>
+            <span class="settings-row-sub">@MiniAppStoreBD</span>
+          </span>
+          <span class="settings-row-chev">↗</span>
+        </a>
+        <a class="settings-row" href="${esc(waUrl)}" target="_blank" rel="noopener noreferrer">
+          <span class="settings-row-icon wa">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.3 0-.4.1-.6l.5-.5c.1-.1.2-.3.2-.5v-.4l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-1 1-1 2.4s1 2.8 1.2 3c.1.2 2 3.1 4.9 4.3 1.8.8 2.5.8 3.4.7.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.5-.3Z"/></svg>
+          </span>
+          <span class="settings-row-body">
+            <span>${esc(L.footerWhatsapp)}</span>
+            <span class="settings-row-sub">${bn ? 'আলোচনা ও সাপোর্ট গ্রুপ' : 'Community & support group'}</span>
+          </span>
+          <span class="settings-row-chev">↗</span>
+        </a>
+      </div>
+    </div>
+
+    <div>
+      <div class="settings-section-title">${esc(L.settingsLegal)}</div>
+      <div class="settings-card">
+        <button type="button" class="settings-row" id="set-terms-btn">
+          <span class="settings-row-icon">📜</span>
+          <span class="settings-row-body"><span>${esc(L.termsTitle)}</span></span>
+          <span class="settings-row-chev">›</span>
+        </button>
+        <button type="button" class="settings-row" id="set-privacy-btn">
+          <span class="settings-row-icon">🔒</span>
+          <span class="settings-row-body"><span>${esc(L.privacyTitle)}</span></span>
+          <span class="settings-row-chev">›</span>
+        </button>
+        <a class="settings-row" href="${esc(ghbUrl)}" target="_blank" rel="noopener noreferrer">
+          <span class="settings-row-icon">⚡</span>
+          <span class="settings-row-body">
+            <span>GH Builder</span>
+            <span class="settings-row-sub">${bn ? 'কম্পিউটার ছাড়াই APK বিল্ড করুন' : 'Build Android APKs online'}</span>
+          </span>
+          <span class="settings-row-chev">↗</span>
+        </a>
+        <button type="button" class="settings-row" id="set-about-btn">
+          <span class="settings-row-icon">ℹ️</span>
+          <span class="settings-row-body">
+            <span>${esc(L.settingsAbout)}</span>
+            <span class="settings-row-sub">MiniAppStoreBD · Beta</span>
+          </span>
+          <span class="settings-row-chev">›</span>
+        </button>
+      </div>
+    </div>
+  </div>`;
+
+  document.getElementById('set-signin-btn')?.addEventListener('click', async () => {
+    try { await signInWithGoogle(); } catch (err) { showToast(formatAuthError(err)); }
+  });
+  document.getElementById('set-signout-btn')?.addEventListener('click', async () => {
+    await signOutUser();
+    state.user = null;
+    renderSettingsPage();
+  });
+  document.getElementById('set-feedback-btn')?.addEventListener('click', () => openFeedbackModal());
+  const toggleDark = () => {
+    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
+    syncChrome();
+    renderSettingsPage();
+  };
+  document.getElementById('set-theme-switch')?.addEventListener('click', (e) => { e.stopPropagation(); toggleDark(); });
+  document.getElementById('set-theme-row')?.addEventListener('click', toggleDark);
+  document.getElementById('set-reset-dl')?.addEventListener('click', () => {
+    try { localStorage.removeItem(DL_CONSENT_KEY); } catch {}
+    showToast(bn ? 'ডাউনলোড অনুমতি রিসেট হয়েছে।' : 'Download permission reset.');
+    renderSettingsPage();
+  });
+  document.getElementById('set-terms-btn')?.addEventListener('click', () => openInfoModal(L.termsTitle, terms));
+  document.getElementById('set-privacy-btn')?.addEventListener('click', () => openInfoModal(L.privacyTitle, privacy));
+  document.getElementById('set-about-btn')?.addEventListener('click', () => openInfoModal(L.settingsAbout, L.settingsAboutBody));
+}
+
 function renderRoute() {
   syncChrome();
   const L = t(state.lang);
@@ -1337,7 +1641,8 @@ function renderRoute() {
     return;
   }
   const route = parseRoute();
-  if (route.view === 'publish') renderPublishPage();
+  if (route.view === 'settings') renderSettingsPage();
+  else if (route.view === 'publish') renderPublishPage();
   else if (route.view === 'apk') renderAppDetail(route.packageName);
   else if (route.view === 'dev') renderDeveloperProfile(route.developerId);
   else {
@@ -1363,7 +1668,7 @@ function bindGlobalEvents() {
     const tabBtn = e.target.closest('[data-tab]');
     if (tabBtn) {
       e.preventDefault();
-      const map = { discover: `${BASE}/`, charts: `${BASE}/charts/`, saved: `${BASE}/saved/`, publish: `${BASE}/publish/` };
+      const map = { discover: `${BASE}/`, charts: `${BASE}/charts/`, saved: `${BASE}/saved/`, settings: `${BASE}/settings/`, publish: `${BASE}/publish/` };
       navigate(map[tabBtn.dataset.tab] || `${BASE}/`);
       return;
     }
@@ -1373,13 +1678,6 @@ function bindGlobalEvents() {
       renderRoute();
     }
   });
-
-  document.getElementById('theme-toggle')?.addEventListener('click', () => {
-    state.theme = setTheme(state.theme === 'dark' ? 'light' : 'dark');
-    syncChrome();
-  });
-
-  document.getElementById('footer-feedback-btn')?.addEventListener('click', () => openFeedbackModal());
 
   window.addEventListener('popstate', () => {
     if (navDepth > 0) navDepth--;
@@ -1396,15 +1694,23 @@ async function init() {
     navigator.serviceWorker.register(`${BASE}/sw.js`).catch(() => {});
   }
 
-  // Watch Firebase auth state for reviews & maintenance bypass
+  // Instant 0ms render from local cache if available (otherwise skeleton shimmer already visible!)
+  const hadCache = hydrateCache();
+  if (hadCache) {
+    syncChrome();
+    renderRoute();
+  }
+
+  // Watch Firebase auth state for reviews & Settings account card
   watchAuth((u) => {
     state.user = u || null;
     state.myRating = 0;
     renderAuthSlot();
     const route = parseRoute();
-    if (route.view === 'apk' || state.store.maintenanceMode) renderRoute();
+    if (route.view === 'apk' || route.view === 'settings' || state.store.maintenanceMode) renderRoute();
   }).catch(() => {});
 
+  // Background fresh sync -> update DOM silently once ready
   await loadData();
   renderRoute();
 }

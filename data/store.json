@@ -52,5 +52,8 @@
     "ক্যাসিনো",
     "পর্ন",
     "অ্যাডাল্ট"
-  ]
+  ],
+  "workerBaseUrl": "https://appstore-worker.rohnumacounter.workers.dev",
+  "telegramChannelUrl": "https://t.me/MiniAppStoreBD",
+  "whatsappGroupUrl": "https://chat.whatsapp.com/CVGu7DMyBsy2gBKYfUwzpy?s=cl&p=a&iam=2"
 }

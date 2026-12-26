@@ -1073,7 +1073,7 @@ export async function recordCompletedDownload(pkg, version = '1.0.0') {
   }
 }
 
-export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress }) {
+export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress, skipClientCount = false }) {
   try {
     const res = await fetch(url, { mode: 'cors' });
     if (!res.ok || !res.body) throw new Error('Stream unavailable');
@@ -1098,7 +1098,7 @@ export async function downloadApkWithTracking({ url, filename, packageName, vers
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-    const counted = await recordCompletedDownload(packageName, version);
+    const counted = skipClientCount ? true : await recordCompletedDownload(packageName, version);
     return { mode: 'tracked', counted, bytes: received };
   } catch {
     const a = document.createElement('a');

@@ -912,3 +912,167 @@ main {
   .kpi-grid { gap: 8px; }
   .kpi-card { padding: 12px; }
 }
+
+/* ---- Skeleton shimmer (instant 0ms first paint) ---- */
+@keyframes shimmer {
+  0% { background-position: -220px 0; }
+  100% { background-position: 220px 0; }
+}
+.skel {
+  background: linear-gradient(90deg, var(--surface-muted) 25%, var(--border) 50%, var(--surface-muted) 75%);
+  background-size: 440px 100%;
+  animation: shimmer 1.25s infinite linear;
+  border-radius: 8px;
+}
+.skel-hero { margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
+.skel-title { height: 28px; width: 58%; max-width: 280px; }
+.skel-sub { height: 15px; width: 82%; max-width: 420px; }
+.skel-search { height: 44px; width: 100%; max-width: 420px; border-radius: 999px; }
+.skel-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.skel-icon { width: 56px; height: 56px; border-radius: 14px; flex-shrink: 0; }
+.skel-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.skel-line { height: 14px; width: 80%; }
+.skel-line.short { height: 12px; width: 50%; }
+
+/* ---- Verified APK Badge ---- */
+.verified-apk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+/* ---- Native Mobile-App Settings Hub ---- */
+.settings-wrap { max-width: 680px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.settings-header h1 { margin: 0; font-size: clamp(1.38rem, 4.5vw, 1.9rem); font-weight: 700; }
+.settings-section-title {
+  margin: 4px 0 6px 4px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.settings-account-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 18px;
+}
+.settings-account-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 2px solid var(--border);
+  background: var(--surface-muted);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.4rem;
+}
+.settings-account-info { flex: 1 1 180px; min-width: 0; }
+.settings-account-name { margin: 0; font-size: 1rem; font-weight: 700; color: var(--ink); }
+.settings-account-sub { margin: 2px 0 0; font-size: 0.8rem; color: var(--ink-muted); }
+
+.settings-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.settings-row:last-child { border-bottom: none; }
+.settings-row:hover { background: var(--surface-muted); }
+.settings-row:active { background: var(--surface-muted); }
+.settings-row-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  flex-shrink: 0;
+}
+.settings-row-icon.accent { background: var(--accent-soft); color: var(--accent); }
+.settings-row-icon.tg { background: rgba(34, 158, 217, 0.14); color: #229ed9; }
+.settings-row-icon.wa { background: rgba(37, 211, 102, 0.14); color: #16a34a; }
+.settings-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.settings-row-sub { font-size: 0.76rem; font-weight: 500; color: var(--ink-muted); }
+.settings-row-chev { color: var(--ink-muted); font-size: 1.15rem; flex-shrink: 0; }
+
+.switch-btn {
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  border: none;
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease;
+  padding: 0;
+}
+.switch-btn::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #fff;
+  transition: transform 0.18s ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.switch-btn.on { background: var(--accent); }
+.switch-btn.on::after { transform: translateX(18px); }
+
+/* Download consent icon */
+.consent-hero {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.footer-inner { justify-content: center; text-align: center; }
+

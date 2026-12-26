@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Zero-dependency static build & OpenGraph generator for App Store (MiniAppStoreBD).
-// Generates static HTML pages with WhatsApp & Facebook preview meta tags for
-// /, /publish/, /console/, /developer/, /admin/, /apk/<packageName>/, and /dev/<developerId>/.
+// Zero-dependency static build, OpenGraph & Schema.org JSON-LD generator for App Store (MiniAppStoreBD).
+// Generates static HTML pages with rich WhatsApp/Facebook/Telegram preview meta tags & Google SEO markup for
+// /, /charts/, /saved/, /settings/, /publish/, /apk/<packageName>/, and /dev/<developerId>/.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +26,10 @@ function absoluteUrl(base, rel) {
   if (!rel) return '';
   if (/^https?:\/\//i.test(rel)) return rel;
   return `${base.replace(/\/+$/, '')}/${rel.replace(/^\/+/, '')}`;
+}
+
+function isSafeHttpsUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
 function copyDir(src, dest) {
@@ -63,8 +67,42 @@ function validateApps(apps) {
   });
 }
 
-function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml = '' }) {
-  const ogType = /\.png$/i.test(ogImg) ? 'image/png' : 'image/jpeg';
+function schemaCategory(cat) {
+  const c = String(cat || '').toLowerCase();
+  if (c.includes('game')) return 'GameApplication';
+  if (c.includes('media') || c.includes('video') || c.includes('music')) return 'MultimediaApplication';
+  if (c.includes('educat') || c.includes('islamic')) return 'EducationalApplication';
+  if (c.includes('product')) return 'ProductivityApplication';
+  return 'UtilitiesApplication';
+}
+
+function resolveAppOgImage(app, siteUrl, workerBase, defaultOg) {
+  if (workerBase && app.hasOgImage !== false) {
+    return `${workerBase}/media/app/${encodeURIComponent(app.packageName)}/og.jpg`;
+  }
+  const direct = app.ogImageUrl || app.ogImage || '';
+  if (isSafeHttpsUrl(direct)) return direct.trim();
+  if (direct && !direct.startsWith('data:')) return absoluteUrl(siteUrl, direct);
+  return defaultOg;
+}
+
+function resolveDevOgImage(dev, siteUrl, workerBase, defaultOg) {
+  const devId = String(dev.developerId || '').toLowerCase();
+  if (workerBase && dev.hasAvatar) {
+    return `${workerBase}/media/dev/${encodeURIComponent(devId)}/avatar.jpg`;
+  }
+  const direct = dev.avatarUrl || dev.photoUrl || '';
+  if (isSafeHttpsUrl(direct)) return direct.trim();
+  if (direct && !direct.startsWith('data:')) return absoluteUrl(siteUrl, direct);
+  return defaultOg;
+}
+
+function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, store, activeNav = '', jsonLd = null, bodyHtml = '' }) {
+  const ogType = /\.png(\?|$)/i.test(ogImg) ? 'image/png' : 'image/jpeg';
+  const navCls = (k) => (activeNav === k ? ' active' : '');
+  const jsonLdScript = jsonLd
+    ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`
+    : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -82,8 +120,8 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <meta property="og:image" content="${esc(ogImg)}" />
   <meta property="og:image:secure_url" content="${esc(ogImg)}" />
   <meta property="og:image:type" content="${ogType}" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
+  <meta property="og:image:width" content="${ogWidth}" />
+  <meta property="og:image:height" content="${ogHeight}" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${esc(title)}" />
   <meta name="twitter:description" content="${esc(desc)}" />
@@ -104,7 +142,7 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/appstore/styles.css" />
-  ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd)}</script>` : ''}
+  ${jsonLdScript}
 </head>
 <body>
   <header class="topbar">
@@ -115,17 +153,12 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
         <span class="beta-badge" id="store-beta-badge">Beta</span>
       </a>
       <nav class="topbar-nav" aria-label="Primary">
-        <a class="top-nav-btn" href="/appstore/" data-nav="/appstore/" id="desk-tab-discover">For you</a>
-        <a class="top-nav-btn" href="/appstore/charts/" data-nav="/appstore/charts/" id="desk-tab-charts">Top charts</a>
-        <a class="top-nav-btn" href="/appstore/saved/" data-nav="/appstore/saved/" id="desk-tab-saved">Saved</a>
-        <a class="top-nav-btn" href="/appstore/publish/" data-nav="/appstore/publish/" id="desk-tab-publish">Publish</a>
+        <a class="top-nav-btn${navCls('discover')}" href="/appstore/" data-nav="/appstore/" id="desk-tab-discover">Home</a>
+        <a class="top-nav-btn${navCls('charts')}" href="/appstore/charts/" data-nav="/appstore/charts/" id="desk-tab-charts">Top charts</a>
+        <a class="top-nav-btn${navCls('saved')}" href="/appstore/saved/" data-nav="/appstore/saved/" id="desk-tab-saved">Saved</a>
+        <a class="top-nav-btn${navCls('settings')}" href="/appstore/settings/" data-nav="/appstore/settings/" id="desk-tab-settings">Settings</a>
       </nav>
       <div class="topbar-right">
-        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle dark mode">🌙</button>
-        <div class="lang-toggle" role="group" aria-label="Language">
-          <button type="button" class="lang-btn active" data-lang="en">EN</button>
-          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
-        </div>
         <div id="auth-slot"></div>
       </div>
     </div>
@@ -136,36 +169,24 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
   <footer class="footer">
     <div class="container footer-inner">
       <span id="footer-copy">© ${new Date().getFullYear()} ${esc(store.accountName || 'MiniAppStoreBD')} · ${esc(store.name)}</span>
-      <div class="footer-links">
-        <div class="footer-social" aria-label="Community">
-          <a class="footer-social-link" id="footer-tg-link" href="${esc(store.telegramChannelUrl || 'https://t.me/MiniAppStoreBD')}" target="_blank" rel="noopener noreferrer" aria-label="Telegram channel" title="Telegram channel">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M21.9 4.6a1.1 1.1 0 0 0-1.5-1.1L2.6 10.6a1 1 0 0 0 .1 1.9l4.5 1.4 1.7 5.4a.9.9 0 0 0 1.6.3l2.6-2.8 4.6 3.4a1.1 1.1 0 0 0 1.7-.7l2.5-14.9ZM8.5 13.3l9.2-5.7-7.1 7.3-.3 3.2-1.8-4.8Z"/></svg>
-          </a>
-          <a class="footer-social-link" id="footer-wa-link" href="${esc(store.whatsappGroupUrl || 'https://chat.whatsapp.com/CVGu7DMyBsy2gBKYfUwzpy?s=cl&p=a&iam=2')}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp group" title="WhatsApp group">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.3 0-.4.1-.6l.5-.5c.1-.1.2-.3.2-.5v-.4l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-1 1-1 2.4s1 2.8 1.2 3c.1.2 2 3.1 4.9 4.3 1.8.8 2.5.8 3.4.7.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.5-.3Z"/></svg>
-          </a>
-        </div>
-        <button type="button" class="footer-feedback-btn" id="footer-feedback-btn">Feedback</button>
-        <a class="footer-publish-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="footer-publish-link">Publish your app</a>
-      </div>
     </div>
   </footer>
   <nav class="bottom-nav" aria-label="Mobile navigation">
-    <a class="bottom-nav-item" href="/appstore/" data-nav="/appstore/" id="mob-tab-discover">
+    <a class="bottom-nav-item${navCls('discover')}" href="/appstore/" data-nav="/appstore/" id="mob-tab-discover">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
-      <span>For you</span>
+      <span>Home</span>
     </a>
-    <a class="bottom-nav-item" href="/appstore/charts/" data-nav="/appstore/charts/" id="mob-tab-charts">
+    <a class="bottom-nav-item${navCls('charts')}" href="/appstore/charts/" data-nav="/appstore/charts/" id="mob-tab-charts">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
       <span>Top charts</span>
     </a>
-    <a class="bottom-nav-item" href="/appstore/saved/" data-nav="/appstore/saved/" id="mob-tab-saved">
+    <a class="bottom-nav-item${navCls('saved')}" href="/appstore/saved/" data-nav="/appstore/saved/" id="mob-tab-saved">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
       <span>Saved</span>
     </a>
-    <a class="bottom-nav-item" href="/appstore/publish/" data-nav="/appstore/publish/" id="mob-tab-publish">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-      <span>Publish</span>
+    <a class="bottom-nav-item${navCls('settings')}" href="/appstore/settings/" data-nav="/appstore/settings/" id="mob-tab-settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Settings</span>
     </a>
   </nav>
   <script type="module" src="/appstore/app.js"></script>
@@ -174,18 +195,48 @@ function ogShell({ title, desc, pageUrl, ogImg, store, jsonLd = null, bodyHtml =
 `;
 }
 
+function injectHomeJsonLd(indexHtml, store, siteUrl, logoUrl, defaultOg) {
+  const ld = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: `${store.name} (${store.accountName || 'MiniAppStoreBD'})`,
+      url: `${siteUrl}/`,
+      logo: logoUrl,
+      sameAs: [store.telegramChannelUrl, store.portfolioUrl].filter(isSafeHttpsUrl),
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: `${store.name} — ${store.accountName || 'MiniAppStoreBD'}`,
+      url: `${siteUrl}/`,
+      image: defaultOg,
+      description: store.description?.en || 'Download verified Android APK apps directly with no login required.',
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${siteUrl}/?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
+    },
+  ];
+  const tag = `  <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>\n</head>`;
+  return indexHtml.includes('application/ld+json') ? indexHtml : indexHtml.replace('</head>', tag);
+}
+
 function buildSitemap(published, devs, siteUrl) {
   const today = new Date().toISOString().slice(0, 10);
   const urls = [
     { loc: `${siteUrl}/`, lastmod: today, priority: '1.0' },
+    { loc: `${siteUrl}/charts/`, lastmod: today, priority: '0.9' },
+    { loc: `${siteUrl}/settings/`, lastmod: today, priority: '0.5' },
     { loc: `${siteUrl}/publish/`, lastmod: today, priority: '0.7' },
     ...published.map((app) => ({
       loc: `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`,
-      lastmod: (app.updatedAt || today).slice(0, 10),
+      lastmod: String(app.updatedAt || today).slice(0, 10),
       priority: '0.8',
     })),
     ...devs.map((d) => ({
-      loc: `${siteUrl}/dev/${encodeURIComponent(d.developerId)}`,
+      loc: `${siteUrl}/dev/${encodeURIComponent(String(d.developerId).toLowerCase())}`,
       lastmod: today,
       priority: '0.6',
     })),
@@ -201,7 +252,7 @@ function main() {
   const store = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'store.json'), 'utf8'));
   const rawApps = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'apps.json'), 'utf8'));
   const apps = validateApps(rawApps);
-  const published = apps.filter((a) => a.status !== 'draft' && a.status !== 'hidden' && a.status !== 'banned');
+  const published = apps.filter((a) => !['draft', 'hidden', 'banned', 'pending', 'rejected'].includes(String(a.status || 'published').toLowerCase()));
 
   let devs = [];
   const devPath = path.join(ROOT, 'data', 'developers.json');
@@ -213,6 +264,8 @@ function main() {
   }
 
   const siteUrl = (store.siteUrl || 'https://omor.is-a.dev/appstore').replace(/\/+$/, '');
+  const workerBase = String(store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  const logoUrl = absoluteUrl(siteUrl, store.logo || 'assets/logo.png');
   const defaultOg = absoluteUrl(siteUrl, store.defaultOgImage || 'assets/default-og.jpg');
 
   fs.rmSync(DIST, { recursive: true, force: true });
@@ -227,15 +280,24 @@ function main() {
   copyDir(path.join(ROOT, 'assets'), path.join(DIST, 'assets'));
   copyDir(path.join(ROOT, 'data'), path.join(DIST, 'data'));
 
-  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const indexHtml = injectHomeJsonLd(
+    fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'),
+    store,
+    siteUrl,
+    logoUrl,
+    defaultOg
+  );
   fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml, 'utf8');
   fs.writeFileSync(path.join(DIST, '404.html'), indexHtml, 'utf8');
 
-  // Static /charts/, /saved/, /publish/ pages with OG preview
+  const skelHtml = `<div class="skel-hero"><div class="skel skel-title"></div><div class="skel skel-sub"></div></div><div class="app-grid"><div class="skel-card"><div class="skel skel-icon"></div><div class="skel-lines"><div class="skel skel-line"></div><div class="skel skel-line short"></div></div></div></div>`;
+
+  // Static /charts/, /saved/, /settings/, /publish/ pages with OG preview
   for (const page of [
-    { dir: 'charts', title: `Top Charts — ${store.name}`, desc: 'Most downloaded, top rated, and popular Android APK apps on App Store.', body: 'Loading top charts...' },
-    { dir: 'saved', title: `Saved Apps — ${store.name}`, desc: 'Your saved Android apps and update alerts on App Store.', body: 'Loading saved apps...' },
-    { dir: 'publish', title: `Publish Your App — ${store.name} (${store.accountName || 'MiniAppStoreBD'})`, desc: 'Create a Developer ID, read Terms & Privacy Policy, and submit your Android APK for review. Build without a computer using GH Builder.', body: 'Loading publishing guide...' },
+    { dir: 'charts', nav: 'charts', title: `Top Charts — ${store.name}`, desc: 'Most downloaded, top rated, and popular Android APK apps on App Store.', body: skelHtml },
+    { dir: 'saved', nav: 'saved', title: `Saved Apps — ${store.name}`, desc: 'Your saved Android apps and update alerts on App Store.', body: skelHtml },
+    { dir: 'settings', nav: 'settings', title: `Settings — ${store.name}`, desc: 'Manage your account, appearance, language, community links, Terms, Privacy Policy, and publish options on App Store.', body: skelHtml },
+    { dir: 'publish', nav: 'settings', title: `Publish Your App — ${store.name} (${store.accountName || 'MiniAppStoreBD'})`, desc: 'Create a Developer ID, read Terms & Privacy Policy, and submit your Android APK for review. Build without a computer using GH Builder.', body: skelHtml },
   ]) {
     fs.mkdirSync(path.join(DIST, page.dir), { recursive: true });
     fs.writeFileSync(
@@ -246,56 +308,139 @@ function main() {
         pageUrl: `${siteUrl}/${page.dir}/`,
         ogImg: defaultOg,
         store,
-        bodyHtml: `<div class="empty-state">${esc(page.body)}</div>`,
+        activeNav: page.nav,
+        bodyHtml: page.body,
       }),
       'utf8'
     );
   }
 
-  // Static /apk/<packageName>/ pages with full WhatsApp & Facebook OG preview
+  // Static /apk/<packageName>/ pages with full WhatsApp/Facebook/Telegram OG preview & Google Rich Results JSON-LD
   for (const app of published) {
     const appDir = path.join(DIST, 'apk', app.packageName);
     fs.mkdirSync(appDir, { recursive: true });
     const pageUrl = `${siteUrl}/apk/${encodeURIComponent(app.packageName)}`;
-    const ogImg = absoluteUrl(siteUrl, app.ogImageUrl || app.ogImage || store.defaultOgImage || 'assets/default-og.jpg');
+    const ogImg = resolveAppOgImage(app, siteUrl, workerBase, defaultOg);
     const title = `${app.title} APK v${app.version || '1.0.0'} — ${store.name}`;
-    const desc = (app.shortDesc || '').slice(0, 180);
-    const jsonLd = {
+    const desc = String(app.shortDesc || app.fullDesc || `Download ${app.title} verified Android APK on App Store.`).replace(/\s+/g, ' ').trim().slice(0, 180);
+    const devId = String(app.developerId || '').toLowerCase();
+    const devUrl = devId && DEV_ID_REGEX.test(devId) ? `${siteUrl}/dev/${encodeURIComponent(devId)}` : `${siteUrl}/`;
+    const downloadUrl = workerBase
+      ? `${workerBase}/download/${encodeURIComponent(app.packageName)}`
+      : (isSafeHttpsUrl(app.apkUrl) ? app.apkUrl : pageUrl);
+    const ratingCount = Number(app.ratingCount || 0);
+    const ratingAvg = Number(app.ratingAvg || 0);
+
+    const softwareLd = {
       '@context': 'https://schema.org',
-      '@type': 'MobileApplication',
+      '@type': 'SoftwareApplication',
       name: app.title,
       operatingSystem: 'ANDROID',
-      applicationCategory: app.category || 'UtilitiesApplication',
-      softwareVersion: app.version || '1.0.0',
+      applicationCategory: schemaCategory(app.category),
+      softwareVersion: String(app.version || '1.0.0'),
       url: pageUrl,
+      downloadUrl,
       image: ogImg,
       description: desc,
-      author: { '@type': 'Person', name: app.developerName || app.developer || store.accountName || 'MiniAppStoreBD' },
+      ...(app.sizeLabel ? { fileSize: String(app.sizeLabel) } : {}),
+      ...(ratingCount > 0 && ratingAvg > 0
+        ? {
+            aggregateRating: {
+              '@type': 'AggregateRating',
+              ratingValue: ratingAvg.toFixed(1),
+              ratingCount,
+              bestRating: '5',
+              worstRating: '1',
+            },
+          }
+        : {}),
+      author: {
+        '@type': 'Person',
+        name: app.developerName || app.developer || store.accountName || 'MiniAppStoreBD',
+        url: devUrl,
+      },
+      publisher: {
+        '@type': 'Organization',
+        name: `${store.name} (${store.accountName || 'MiniAppStoreBD'})`,
+        logo: { '@type': 'ImageObject', url: logoUrl },
+      },
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     };
+
+    const breadcrumbLd = {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: store.name, item: `${siteUrl}/` },
+        { '@type': 'ListItem', position: 2, name: app.category || 'Apps', item: `${siteUrl}/charts/` },
+        { '@type': 'ListItem', position: 3, name: app.title, item: pageUrl },
+      ],
+    };
+
     fs.writeFileSync(
       path.join(appDir, 'index.html'),
       ogShell({
-        title, desc, pageUrl, ogImg, store, jsonLd,
+        title,
+        desc,
+        pageUrl,
+        ogImg,
+        store,
+        jsonLd: [softwareLd, breadcrumbLd],
         bodyHtml: `<article class="detail-card"><h1>${esc(app.title)}</h1><p>${esc(desc)}</p></article>`,
       }),
       'utf8'
     );
   }
 
-  // Static /dev/<developerId>/ pages with OG preview
+  // Static /dev/<developerId>/ pages with OG preview & ProfilePage JSON-LD
   for (const dev of devs) {
     const devId = String(dev.developerId).toLowerCase();
     const devDir = path.join(DIST, 'dev', devId);
     fs.mkdirSync(devDir, { recursive: true });
     const pageUrl = `${siteUrl}/dev/${encodeURIComponent(devId)}`;
-    const title = `${dev.displayName || devId} (@${devId}) — ${store.name}`;
-    const desc = (dev.bio || `Android apps published by ${dev.displayName || devId} on App Store.`).slice(0, 180);
+    const displayName = dev.displayName || devId;
+    const ogImg = resolveDevOgImage(dev, siteUrl, workerBase, defaultOg);
+    const title = `${displayName} (@${devId}) — ${store.name}`;
+    const desc = String(dev.bio || `Android apps published by ${displayName} on App Store.`).replace(/\s+/g, ' ').trim().slice(0, 180);
+    const isAvatar = ogImg.includes('/avatar.jpg');
+
+    const profileLd = {
+      '@context': 'https://schema.org',
+      '@type': 'ProfilePage',
+      url: pageUrl,
+      name: title,
+      mainEntity: {
+        '@type': 'Person',
+        name: displayName,
+        alternateName: `@${devId}`,
+        description: desc,
+        image: ogImg,
+        url: pageUrl,
+        sameAs: [
+          dev.website,
+          dev.github,
+          dev.youtube,
+          dev.facebook,
+          dev.x,
+          dev.telegram,
+          dev.instagram,
+          dev.linkedin,
+        ].filter(isSafeHttpsUrl),
+      },
+    };
+
     fs.writeFileSync(
       path.join(devDir, 'index.html'),
       ogShell({
-        title, desc, pageUrl, ogImg: defaultOg, store,
-        bodyHtml: `<article class="dev-hero-card"><h1>${esc(dev.displayName || devId)}</h1><p>${esc(desc)}</p></article>`,
+        title,
+        desc,
+        pageUrl,
+        ogImg,
+        ogWidth: isAvatar ? 512 : 1200,
+        ogHeight: isAvatar ? 512 : 630,
+        store,
+        jsonLd: profileLd,
+        bodyHtml: `<article class="dev-hero-card"><h1>${esc(displayName)}</h1><p>${esc(desc)}</p></article>`,
       }),
       'utf8'
     );
@@ -309,7 +454,7 @@ function main() {
   );
   fs.writeFileSync(path.join(DIST, '.nojekyll'), '', 'utf8');
 
-  console.log(`Built App Store cleanly: ${published.length} app page(s), ${devs.length} dev page(s), /publish/, /console/, /developer/, /admin/.`);
+  console.log(`Built App Store cleanly: ${published.length} app page(s), ${devs.length} dev page(s), /charts/, /saved/, /settings/, /publish/, /console/.`);
 }
 
 main();

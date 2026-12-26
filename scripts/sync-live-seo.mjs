@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// Zero-dependency public Firestore REST sync for SEO & OG static page builds.
+// Reads publicly readable published apps, developers, and store_config/main from miniappstorebd
+// with NO secrets required, and updates data/apps.json, data/developers.json, and store.workerBaseUrl.
+// Falls back gracefully to existing local JSON files if network is unavailable.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const PROJECT_ID = process.env.APPSTORE_FIREBASE_PROJECT_ID || 'miniappstorebd';
+const FS_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+const PKG_REGEX = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+const DEV_ID_REGEX = /^[a-z0-9][a-z0-9_-]{2,39}$/;
+
+function fromFsValue(v) {
+  if (!v || typeof v !== 'object') return undefined;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(fromFsValue);
+  if ('mapValue' in v) return fromFsFields(v.mapValue.fields || {});
+  return undefined;
+}
+
+function fromFsFields(fields = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(fields)) {
+    const val = fromFsValue(v);
+    if (val !== undefined) out[k] = val;
+  }
+  return out;
+}
+
+async function fetchCollection(name) {
+  const docs = [];
+  let pageToken = '';
+  for (let i = 0; i < 10; i++) {
+    const url = `${FS_BASE}/${encodeURIComponent(name)}?pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    if (!res.ok) throw new Error(`Firestore ${name} HTTP ${res.status}`);
+    const data = await res.json();
+    for (const d of data.documents || []) {
+      docs.push({ id: d.name.split('/').pop(), ...fromFsFields(d.fields) });
+    }
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return docs;
+}
+
+async function fetchDoc(docPath) {
+  const res = await fetch(`${FS_BASE}/${docPath}`, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return fromFsFields(data.fields || {});
+}
+
+async function main() {
+  const dataDir = path.join(ROOT, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const storePath = path.join(dataDir, 'store.json');
+  const appsPath = path.join(dataDir, 'apps.json');
+  const devsPath = path.join(dataDir, 'developers.json');
+
+  const store = fs.existsSync(storePath) ? JSON.parse(fs.readFileSync(storePath, 'utf8')) : {};
+  let updatedStore = false;
+
+  try {
+    const cfg = await fetchDoc('store_config/main');
+    if (cfg && typeof cfg.workerBaseUrl === 'string' && /^https:\/\//i.test(cfg.workerBaseUrl)) {
+      const clean = cfg.workerBaseUrl.trim().replace(/\/+$/, '');
+      if (store.workerBaseUrl !== clean) {
+        store.workerBaseUrl = clean;
+        updatedStore = true;
+      }
+    }
+    if (cfg && typeof cfg.telegramChannelUrl === 'string' && /^https?:\/\//i.test(cfg.telegramChannelUrl)) {
+      if (store.telegramChannelUrl !== cfg.telegramChannelUrl.trim()) {
+        store.telegramChannelUrl = cfg.telegramChannelUrl.trim();
+        updatedStore = true;
+      }
+    }
+    if (cfg && typeof cfg.whatsappGroupUrl === 'string' && /^https?:\/\//i.test(cfg.whatsappGroupUrl)) {
+      if (store.whatsappGroupUrl !== cfg.whatsappGroupUrl.trim()) {
+        store.whatsappGroupUrl = cfg.whatsappGroupUrl.trim();
+        updatedStore = true;
+      }
+    }
+    if (updatedStore) {
+      fs.writeFileSync(storePath, JSON.stringify(store, null, 2) + '\n', 'utf8');
+    }
+  } catch (err) {
+    console.warn('Skipping store_config sync:', err.message);
+  }
+
+  try {
+    const rawApps = await fetchCollection('apps');
+    const published = rawApps
+      .filter((a) => String(a.status || '').toLowerCase() === 'published')
+      .map((a) => ({
+        packageName: String(a.packageName || a.id || '').trim().toLowerCase(),
+        title: String(a.title || ''),
+        shortDesc: String(a.shortDesc || ''),
+        fullDesc: String(a.fullDesc || '').slice(0, 500),
+        category: String(a.category || 'Utilities'),
+        version: String(a.version || '1.0.0'),
+        sizeLabel: String(a.sizeLabel || ''),
+        apkUrl: /^https?:\/\//i.test(String(a.apkUrl || '')) ? String(a.apkUrl) : '',
+        developerId: String(a.developerId || '').toLowerCase(),
+        developerName: String(a.developerName || ''),
+        downloadCount: Number(a.downloadCount || 0),
+        ratingAvg: Number(a.ratingAvg || 0),
+        ratingCount: Number(a.ratingCount || 0),
+        status: 'published',
+        hasOgImage: Boolean(a.hasOgImage !== false),
+        updatedAt: typeof a.updatedAt === 'string' ? a.updatedAt : new Date().toISOString(),
+      }))
+      .filter((a) => PKG_REGEX.test(a.packageName) && a.title);
+
+    fs.writeFileSync(appsPath, JSON.stringify(published, null, 2) + '\n', 'utf8');
+    console.log(`Synced ${published.length} published app(s) for static SEO & OG pages.`);
+  } catch (err) {
+    console.warn('Skipping live apps sync (keeping existing data/apps.json):', err.message);
+  }
+
+  try {
+    const rawDevs = await fetchCollection('developers');
+    const devs = rawDevs
+      .map((d) => {
+        const links = (d.socialLinks && typeof d.socialLinks === 'object') ? d.socialLinks : ((d.links && typeof d.links === 'object') ? d.links : {});
+        const hasAvatar = Boolean(d.avatarDataUrl || (typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl)));
+        return {
+          developerId: String(d.developerId || '').trim().toLowerCase(),
+          displayName: String(d.displayName || d.developerId || '').trim(),
+          bio: String(d.bio || '').slice(0, 260),
+          hasAvatar,
+          photoUrl: typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl) ? d.photoUrl : '',
+          website: String(d.website || links.website || ''),
+          github: String(links.github || ''),
+          youtube: String(links.youtube || ''),
+          facebook: String(links.facebook || ''),
+          x: String(links.x || ''),
+          telegram: String(links.telegram || ''),
+          instagram: String(links.instagram || ''),
+          linkedin: String(links.linkedin || ''),
+        };
+      })
+      .filter((d) => DEV_ID_REGEX.test(d.developerId));
+
+    fs.writeFileSync(devsPath, JSON.stringify(devs, null, 2) + '\n', 'utf8');
+    console.log(`Synced ${devs.length} developer profile(s) for static SEO & OG pages.`);
+  } catch (err) {
+    console.warn('Skipping live developers sync (keeping existing data/developers.json):', err.message);
+  }
+}
+
+main().catch((err) => {
+  console.warn('Live SEO sync non-fatal error:', err?.message || err);
+});
