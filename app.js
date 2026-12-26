@@ -18,7 +18,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=10';
+} from '/appstore/firebase-client.js?v=11';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -1109,12 +1109,15 @@ async function renderAppDetail(pkg) {
       </div>`;
       const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
       const dlUrl = workerBase ? `${workerBase}/download/${encodeURIComponent(app.packageName)}` : app.downloadUrl;
+      const sizeMbMatch = String(app.size || '').match(/([\d.]+)\s*mb/i);
+      const isLargeApk = sizeMbMatch ? Number(sizeMbMatch[1]) > 60 : false;
       const res = await downloadApkWithTracking({
         url: dlUrl,
         filename: `${app.packageName}-v${app.version}.apk`,
         packageName: app.packageName,
         version: app.version,
         skipClientCount: Boolean(workerBase),
+        nativeOnly: isLargeApk,
         onProgress: ({ received, total, pct }) => {
           const txt = document.getElementById('dl-status-txt');
           const fill = document.getElementById('dl-fill');
@@ -1123,7 +1126,20 @@ async function renderAppDetail(pkg) {
         },
       });
       btn.disabled = false;
-      if (res.mode === 'tracked') {
+      if (res.mode === 'error') {
+        slot.innerHTML = `<div class="notice notice-warn" style="margin-top:10px;">${
+          state.lang === 'bn'
+            ? 'ডাউনলোড শুরু করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+            : `Download failed: ${esc(res.error || 'Please try again.')}`
+        }</div>`;
+      } else if (res.mode === 'native') {
+        markSavedAppUpdated(app.packageName, app.version);
+        slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${
+          state.lang === 'bn'
+            ? `ডাউনলোড ব্রাউজারে শুরু হয়েছে (${esc(app.size || 'বড় APK')}) — নোটিফিকেশন বারে অগ্রগতি দেখুন।`
+            : `Download started in your browser (${esc(app.size || 'Large APK')}) — check your notifications.`
+        }</div>`;
+      } else if (res.mode === 'tracked' && res.bytes > 0) {
         markSavedAppUpdated(app.packageName, app.version);
         slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
         if (workerBase) {

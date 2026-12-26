@@ -1264,10 +1264,23 @@ export async function recordCompletedDownload(pkg, version = '1.0.0') {
   }
 }
 
-export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress, skipClientCount = false }) {
+export async function downloadApkWithTracking({ url, filename, packageName, version, onProgress, skipClientCount = false, nativeOnly = false }) {
+  const triggerNative = () => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || `${packageName}.apk`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  if (nativeOnly) {
+    triggerNative();
+    return { mode: 'native', counted: false, bytes: 0 };
+  }
   try {
     const res = await fetch(url, { mode: 'cors' });
-    if (!res.ok || !res.body) throw new Error('Stream unavailable');
+    if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status})`);
     const total = Number(res.headers.get('content-length') || 0);
     const reader = res.body.getReader();
     const chunks = [];
@@ -1279,9 +1292,8 @@ export async function downloadApkWithTracking({ url, filename, packageName, vers
       received += value.byteLength;
       if (onProgress) onProgress({ received, total, pct: total ? Math.min(100, Math.round((received / total) * 100)) : null });
     }
-    if (total > 0 && received < total) {
-      throw new Error('Download incomplete');
-    }
+    if (received <= 0) throw new Error('Empty APK file received (0 bytes).');
+    if (total > 0 && received < total) throw new Error('Download incomplete');
     const blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1291,14 +1303,11 @@ export async function downloadApkWithTracking({ url, filename, packageName, vers
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
     const counted = skipClientCount ? true : await recordCompletedDownload(packageName, version);
     return { mode: 'tracked', counted, bytes: received };
-  } catch {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename || `${packageName}.apk`;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  } catch (err) {
+    if (String(err?.message || '').includes('0 bytes') || String(err?.message || '').includes('HTTP 5')) {
+      return { mode: 'error', error: err.message, counted: false, bytes: 0 };
+    }
+    triggerNative();
     return { mode: 'fallback', counted: false, bytes: 0 };
   }
 }

@@ -22,7 +22,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=10';
+} from '/appstore/firebase-client.js?v=11';
 
 const BASE = '/appstore';
 
@@ -1652,7 +1652,7 @@ function renderAdmQueue(body) {
       try {
         await withBusy('Approving & publishing...', sub.packageName, async () => {
           await adminApproveAndPublishSubmission(sub);
-          notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'seo_rebuild' });
+          notifyWorker(state.storeConfig?.workerBaseUrl, { type: 'publish_release', packageName: sub.packageName, submissionId: sub.submissionId });
           await loadWorkspace();
         });
         showToast(`Approved & published ${sub.packageName}!`);
