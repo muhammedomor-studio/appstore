@@ -95,6 +95,43 @@ function showToast(msg, ms = 2800) {
   setTimeout(() => el.remove(), ms);
 }
 
+function submitDraftKey() {
+  return `miniappstorebd_submit_draft_${state.user?.uid || 'anon'}`;
+}
+
+function loadSubmitDraft() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(submitDraftKey()) || 'null');
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearSubmitDraft() {
+  try { localStorage.removeItem(submitDraftKey()); } catch {}
+}
+
+function writeSubmitDraft(draft) {
+  try {
+    localStorage.setItem(submitDraftKey(), JSON.stringify(draft));
+    return true;
+  } catch {
+    // Fallback if screenshots exceed localStorage quota: keep text + icon + og
+    try {
+      localStorage.setItem(submitDraftKey(), JSON.stringify({ ...draft, subShots: [] }));
+      return true;
+    } catch {
+      try {
+        localStorage.setItem(submitDraftKey(), JSON.stringify({ ...draft, subIcon: null, subOg: null, subShots: [] }));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+}
+
 function showBusy(title, sub = '', progress = null) {
   let el = document.getElementById('busy-overlay');
   if (!el) {
@@ -385,6 +422,31 @@ function renderDevProfileTab(body) {
     ? (state.profAvatar?.dataUrl || state.user.photoURL || '/appstore/assets/logo.png')
     : (p?.avatarDataUrl || p?.photoUrl || state.user.photoURL || '/appstore/assets/logo.png');
   const liveUrl = p?.developerId ? `${BASE}/dev/${encodeURIComponent(p.developerId)}` : '';
+  const pubApps = (state.myApps || []).filter((a) => a.status === 'published');
+  let earliestMs = Infinity;
+  for (const a of pubApps) {
+    const c = a.createdAt;
+    const ms = typeof c === 'number' ? c : (c?.seconds ? c.seconds * 1000 : Date.parse(String(c || '')));
+    if (Number.isFinite(ms) && ms > 0 && ms < earliestMs) earliestMs = ms;
+  }
+  const verifyAfterMs = 24 * 60 * 60 * 1000;
+  let verifyBanner = '';
+  if (p) {
+    if (p.verified) {
+      verifyBanner = `<div class="notice notice-ok" style="margin-bottom:14px;display:flex;align-items:center;gap:6px;">${verifiedBadgeHtml('Verified')} <span>${bn ? 'আপনার ডেভেলপার অ্যাকাউন্টটি ভেরিফায়েড।' : 'Your developer account is Verified.'}</span></div>`;
+    } else if (pubApps.length && Number.isFinite(earliestMs)) {
+      const rem = verifyAfterMs - (Date.now() - earliestMs);
+      if (rem > 0) {
+        const hrs = Math.floor(rem / 3600000);
+        const mins = Math.max(1, Math.ceil((rem % 3600000) / 60000));
+        verifyBanner = `<div class="notice" style="margin-bottom:14px;font-size:0.84rem;">${bn ? `অটো ভেরিফিকেশন ব্যাজ পেতে বাকি: <strong>${hrs} ঘন্টা ${mins} মিনিট</strong>` : `Auto-verification badge unlocks in <strong>${hrs}h ${mins}m</strong>.`}</div>`;
+      } else {
+        verifyBanner = `<div class="notice notice-ok" style="margin-bottom:14px;font-size:0.84rem;">${bn ? 'আপনি ভেরিফিকেশন ব্যাজের যোগ্য—শীঘ্রই স্বয়ংক্রিয়ভাবে যুক্ত হয়ে যাবে।' : 'Eligible for Verified badge — activating automatically shortly.'}</div>`;
+      }
+    } else {
+      verifyBanner = `<div class="notice" style="margin-bottom:14px;font-size:0.84rem;">${bn ? 'কমপক্ষে ১টি অ্যাপ পাবলিশ করার ২৪ ঘন্টা পর আপনি স্বয়ংক্রিয়ভাবে ভেরিফিকেশন ব্যাজ পাবেন।' : 'Publish at least 1 app to automatically receive your Verified badge after 24 hours.'}</div>`;
+    }
+  }
 
   body.innerHTML = `<div class="panel">
     <h2 style="margin:0 0 10px;font-size:1.15rem;">${bn ? 'ডেভেলপার প্রোফাইল' : 'Developer Profile'}</h2>
@@ -392,6 +454,7 @@ function renderDevProfileTab(body) {
       <span>${bn ? 'পাবলিক প্রোফাইল:' : 'Public profile:'} <strong class="mono">https://omor.is-a.dev${esc(liveUrl)}</strong></span>
       <a class="btn btn-outline btn-sm" href="${esc(liveUrl)}" target="_blank">${bn ? 'দেখুন' : 'Open'}</a>
     </div>` : `<div class="notice" style="margin-bottom:14px;">${bn ? 'অ্যাপ সাবমিট করার আগে একটি ইউনিক ইউজারনেম (Developer ID) তৈরি করুন।' : 'Create a unique Developer ID before submitting apps.'}</div>`}
+    ${verifyBanner}
 
     <form id="dev-profile-form">
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-bottom:16px;">
@@ -631,10 +694,27 @@ function renderDevSubmitTab(body) {
     return;
   }
 
+  const draft = loadSubmitDraft();
+  if (draft) {
+    if (draft.subType === 'update' || draft.subType === 'new') state.subType = draft.subType;
+    if (!state.subIcon && draft.subIcon?.dataUrl) state.subIcon = draft.subIcon;
+    if (!state.subOg && draft.subOg?.dataUrl) state.subOg = draft.subOg;
+    if (!state.subShots.length && Array.isArray(draft.subShots) && draft.subShots.length) state.subShots = draft.subShots;
+  }
+  const hasDraft = Boolean(draft && (
+    draft.pkg || draft.title || draft.short || draft.full || draft.url || draft.changelog ||
+    draft.iconUrl || draft.ogUrl || draft.subIcon || draft.subOg || (draft.subShots && draft.subShots.length)
+  ));
+
   const cats = getCategories();
   body.innerHTML = `<div class="panel">
     <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'নতুন অ্যাপ বা আপডেট সাবমিট করুন' : 'Submit New App or Update'}</h2>
     <p class="form-hint" style="margin:0 0 14px;">${bn ? 'প্রতিটি সাবমিশন রিভিউয়ের পর (সাধারণত ৫–৭ মিনিট) প্রকাশিত হয়।' : 'Every submission goes through review (typically 5–7 minutes) before going live.'}</p>
+
+    ${hasDraft ? `<div class="notice notice-ok" id="draft-banner" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;">
+      <span style="font-size:0.84rem;">${bn ? 'আগের অসম্পূর্ণ ড্রাফ্ট এই ব্রাউজার থেকে ফিরিয়ে আনা হয়েছে।' : 'Your unfinished draft was restored from this browser.'}${draft.apkName ? (bn ? ` (APK: ${esc(draft.apkName)} — ফাইলটি আবার সিলেক্ট করুন)` : ` (Please re-select APK: ${esc(draft.apkName)})`) : ''}</span>
+      <button type="button" class="btn btn-outline btn-sm" id="discard-draft-btn">${bn ? 'ড্রাফ্ট মুছুন' : 'Discard Draft'}</button>
+    </div>` : ''}
 
     <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
       <button type="button" class="btn btn-sm ${state.subType === 'new' ? 'btn-primary' : 'btn-outline'}" id="mode-new">${bn ? 'নতুন অ্যাপ' : 'New App'}</button>
@@ -750,11 +830,83 @@ function renderDevSubmitTab(body) {
         </div>
       </div>
 
-      <div style="margin-top:16px;">
+      <div style="margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
         <button type="submit" class="btn btn-primary" id="sub-submit-btn">${bn ? 'রিভিউয়ের জন্য সাবমিট করুন' : 'Submit for Review'}</button>
+        <span class="form-hint" id="draft-saved-hint" style="margin:0;"></span>
       </div>
     </form>
   </div>`;
+
+  const collectAndSaveDraft = () => {
+    const form = document.getElementById('sub-form');
+    if (!form) return;
+    const payload = {
+      subType: state.subType,
+      pkg: document.getElementById('sf-pkg')?.value || '',
+      title: document.getElementById('sf-title')?.value || '',
+      ver: document.getElementById('sf-ver')?.value || '1.0.0',
+      cat: document.getElementById('sf-cat')?.value || '',
+      short: document.getElementById('sf-short')?.value || '',
+      full: document.getElementById('sf-full')?.value || '',
+      url: document.getElementById('sf-url')?.value || '',
+      size: document.getElementById('sf-size')?.value || '',
+      min: document.getElementById('sf-min')?.value || 'Android 7.0+',
+      sha: document.getElementById('sf-sha')?.value || '',
+      changelog: document.getElementById('sf-changelog')?.value || '',
+      iconUrl: document.getElementById('sf-icon-url')?.value || '',
+      ogUrl: document.getElementById('sf-og-url')?.value || '',
+      offline: Boolean(document.getElementById('sf-offline')?.checked),
+      noAds: Boolean(document.getElementById('sf-noads')?.checked),
+      apkName: state.subApkFile?.name || draft?.apkName || '',
+      subIcon: state.subIcon || null,
+      subOg: state.subOg || null,
+      subShots: state.subShots || [],
+      updatedAt: Date.now(),
+    };
+    const isEmpty = !payload.pkg && !payload.title && !payload.short && !payload.full && !payload.url &&
+      !payload.changelog && !payload.iconUrl && !payload.ogUrl && !payload.subIcon && !payload.subOg && !payload.subShots.length;
+    if (isEmpty) { clearSubmitDraft(); return; }
+    if (writeSubmitDraft(payload)) {
+      const dh = document.getElementById('draft-saved-hint');
+      if (dh) dh.textContent = bn ? '✓ ড্রাফ্ট অটো-সেভ হয়েছে' : '✓ Draft auto-saved';
+    }
+  };
+  let draftTimer = null;
+  const scheduleDraftSave = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(collectAndSaveDraft, 250);
+  };
+
+  // Restore saved field values into form
+  if (draft) {
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null && v !== '') el.value = v; };
+    setVal('sf-pkg', draft.pkg);
+    setVal('sf-title', draft.title);
+    setVal('sf-ver', draft.ver);
+    setVal('sf-cat', draft.cat);
+    setVal('sf-short', draft.short);
+    setVal('sf-full', draft.full);
+    setVal('sf-url', draft.url);
+    setVal('sf-size', draft.size);
+    setVal('sf-min', draft.min);
+    setVal('sf-sha', draft.sha);
+    setVal('sf-changelog', draft.changelog);
+    setVal('sf-icon-url', draft.iconUrl);
+    setVal('sf-og-url', draft.ogUrl);
+    const offEl = document.getElementById('sf-offline');
+    if (offEl) offEl.checked = Boolean(draft.offline);
+    const naEl = document.getElementById('sf-noads');
+    if (naEl) naEl.checked = Boolean(draft.noAds);
+    if (draft.title) { const pt = document.getElementById('og-prev-title'); if (pt) pt.textContent = `${draft.title} — App Store`; }
+    if (draft.short) { const pd = document.getElementById('og-prev-desc'); if (pd) pd.textContent = draft.short; }
+  }
+
+  document.getElementById('discard-draft-btn')?.addEventListener('click', () => {
+    clearSubmitDraft();
+    state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
+    showToast(bn ? 'ড্রাফ্ট মুছে ফেলা হয়েছে।' : 'Draft discarded.');
+    render();
+  });
 
   const renderShots = () => {
     const grid = document.getElementById('sf-shots-grid');
@@ -764,13 +916,19 @@ function renderDevSubmitTab(body) {
       <div class="shot-admin-foot"><span>${kbLabel(m.byteSize)}</span><button type="button" data-rm-subshot="${i}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div>
     </div>`).join('');
     grid.querySelectorAll('[data-rm-subshot]').forEach((b) => {
-      b.addEventListener('click', () => { state.subShots.splice(Number(b.dataset.rmSubshot), 1); renderShots(); });
+      b.addEventListener('click', () => { state.subShots.splice(Number(b.dataset.rmSubshot), 1); renderShots(); collectAndSaveDraft(); });
     });
   };
   renderShots();
 
-  document.getElementById('mode-new')?.addEventListener('click', () => { state.subType = 'new'; render(); });
-  document.getElementById('mode-upd')?.addEventListener('click', () => { state.subType = 'update'; render(); });
+  document.getElementById('sub-form')?.addEventListener('input', scheduleDraftSave);
+  document.getElementById('sub-form')?.addEventListener('change', scheduleDraftSave);
+  if (window.__masDraftPagehide) window.removeEventListener('pagehide', window.__masDraftPagehide);
+  window.__masDraftPagehide = collectAndSaveDraft;
+  window.addEventListener('pagehide', window.__masDraftPagehide);
+
+  document.getElementById('mode-new')?.addEventListener('click', () => { state.subType = 'new'; collectAndSaveDraft(); render(); });
+  document.getElementById('mode-upd')?.addEventListener('click', () => { state.subType = 'update'; collectAndSaveDraft(); render(); });
   document.getElementById('pick-my-app')?.addEventListener('change', (e) => {
     const app = state.myApps.find((a) => a.packageName === e.target.value);
     if (!app) return;
@@ -784,6 +942,7 @@ function renderDevSubmitTab(body) {
     document.getElementById('sf-noads').checked = Boolean(app.noAds);
     document.getElementById('og-prev-title').textContent = `${app.title} — App Store`;
     document.getElementById('og-prev-desc').textContent = app.shortDesc || '';
+    collectAndSaveDraft();
   });
 
   document.getElementById('sf-title')?.addEventListener('input', (e) => {
@@ -798,6 +957,7 @@ function renderDevSubmitTab(body) {
     try {
       state.subIcon = await compressImageToDataUrl(f, { maxW: 320, maxH: 320, maxBytes: 55000, quality: 0.78 });
       document.getElementById('sf-icon-hint').textContent = `Compressed: ${kbLabel(state.subIcon.byteSize)}`;
+      collectAndSaveDraft();
     } catch (err) { showToast(err.message); }
   });
   document.getElementById('sf-og-file')?.addEventListener('change', async (e) => {
@@ -807,6 +967,7 @@ function renderDevSubmitTab(body) {
       state.subOg = await compressCover1200x630(f, 88000);
       document.getElementById('sf-og-hint').textContent = `Compressed: ${kbLabel(state.subOg.byteSize)}`;
       document.getElementById('og-prev-img').src = state.subOg.dataUrl;
+      collectAndSaveDraft();
     } catch (err) { showToast(err.message); }
   });
   document.getElementById('sf-shots-file')?.addEventListener('change', async (e) => {
@@ -818,6 +979,7 @@ function renderDevSubmitTab(body) {
       } catch (err) { showToast(err.message); }
     }
     renderShots();
+    collectAndSaveDraft();
   });
 
   document.getElementById('sf-apk-file')?.addEventListener('change', async (e) => {
@@ -842,6 +1004,7 @@ function renderDevSubmitTab(body) {
     } catch {
       if (hint) hint.textContent = `Ready: ${f.name} (${mb})`;
     }
+    collectAndSaveDraft();
   });
 
   document.getElementById('sub-form')?.addEventListener('submit', async (e) => {
@@ -940,6 +1103,7 @@ function renderDevSubmitTab(body) {
         storeConfig: state.storeConfig,
       });
       notifyWorker(workerBase, { type: 'submission', submissionId: res.submissionId });
+      clearSubmitDraft();
       state.subIcon = null; state.subOg = null; state.subShots = []; state.subApkFile = null;
       state.mySubs = await listMySubmissions(state.user.uid);
       hideBusy();
