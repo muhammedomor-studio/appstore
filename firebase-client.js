@@ -360,6 +360,16 @@ export async function listPublishedApps() {
   }
 }
 
+export async function fetchPublishedAppsLive() {
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'apps'), where('status', '==', 'published')));
+    return snap.docs.map((d) => ({ ...d.data(), packageName: d.id }));
+  } catch {
+    return null;
+  }
+}
+
 export async function listMyApps(uid) {
   if (!uid) return [];
   const { db } = await getFirebase();

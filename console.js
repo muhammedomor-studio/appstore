@@ -23,7 +23,7 @@ import {
   listReviewsForPackages, replyToReview, listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=14';
+} from '/appstore/firebase-client.js?v=15';
 
 const BASE = '/appstore';
 

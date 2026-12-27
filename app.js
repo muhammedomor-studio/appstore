@@ -12,13 +12,13 @@ import {
 } from '/appstore/i18n.js?v=10';
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
-  getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia, listAppVersions,
+  getStoreConfig, getStoreAsset, fetchPublishedAppsLive, getAppDoc, listAppMedia, listAppVersions,
   listAllDevelopers, getDeveloperByHandle, getDeveloperProfile,
   isFollowingDeveloper, toggleFollowDeveloper,
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=12';
+} from '/appstore/firebase-client.js?v=15';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -318,6 +318,19 @@ function resolveAppOg(app) {
   return assetUrl(app.ogImageUrl || app.ogImage) || state.defaultOgSrc;
 }
 
+function resolveFeaturedBg(app) {
+  const media = state.mediaCache.get(app.packageName);
+  const ogMedia = media?.find((m) => m.kind === 'og');
+  if (ogMedia?.dataUrl) return ogMedia.dataUrl;
+  const direct = assetUrl(app.ogImageUrl || app.ogImage);
+  if (direct) return direct;
+  const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  if (workerBase && app?.packageName) {
+    return `${workerBase}/media/app/${encodeURIComponent(app.packageName)}/og`;
+  }
+  return '';
+}
+
 function resolveDevAvatar(dev) {
   if (dev?.avatarDataUrl) return dev.avatarDataUrl;
   if (dev?.photoUrl) return safeUrl(dev.photoUrl);
@@ -511,7 +524,7 @@ async function loadData() {
     fetch(`${BASE}/data/developers.json`).then((r) => (r.ok ? r.json() : null)),
     getStoreConfig(),
     getStoreAsset('logo'),
-    listPublishedApps(),
+    fetchPublishedAppsLive(),
     listAllDevelopers(),
   ]);
 
@@ -580,10 +593,16 @@ async function loadData() {
   const logoAsset = logoRes.status === 'fulfilled' ? logoRes.value : null;
   if (logoAsset?.dataUrl) state.logoSrc = logoAsset.dataUrl;
 
-  const liveApps = liveAppsRes.status === 'fulfilled' ? liveAppsRes.value : [];
-  for (const r of liveApps || []) {
-    const norm = normalizeApp(r);
-    if (norm && norm.status === 'published') merged.set(norm.packageName, norm);
+  const liveApps = liveAppsRes.status === 'fulfilled' ? liveAppsRes.value : null;
+  if (Array.isArray(liveApps)) {
+    // Firestore returned the authoritative published list: drop deleted/hidden apps immediately!
+    const liveMap = new Map();
+    for (const r of liveApps) {
+      const norm = normalizeApp(r);
+      if (norm && norm.status === 'published') liveMap.set(norm.packageName, norm);
+    }
+    merged.clear();
+    for (const [k, v] of liveMap.entries()) merged.set(k, v);
   }
   const liveDevs = liveDevsRes.status === 'fulfilled' ? liveDevsRes.value : [];
   for (const d of liveDevs || []) {
@@ -596,9 +615,13 @@ async function loadData() {
   seedShuffleOrder(state.apps);
   persistCache();
 
-  // Preload icons for visible apps in background (bounded)
-  const firstBatch = state.apps.slice(0, 12);
-  Promise.all(firstBatch.map((a) => ensureAppMedia(a.packageName))).then(() => {
+  // Preload icons & OG banners for the latest 3 Featured apps + first grid batch
+  const latestFeatured = [...state.apps]
+    .sort((a, b) => (b.publishedSec - a.publishedSec) || (b.createdSec - a.createdSec) || (b.updatedSec - a.updatedSec))
+    .slice(0, 3);
+  const preloadMap = new Map();
+  for (const a of [...latestFeatured, ...state.apps.slice(0, 12)]) preloadMap.set(a.packageName, a);
+  Promise.all([...preloadMap.values()].map((a) => ensureAppMedia(a.packageName))).then(() => {
     const route = parseRoute();
     if (route.view === 'home') refreshCardIcons();
   });
@@ -611,6 +634,28 @@ function refreshCardIcons() {
     if (app) {
       const src = resolveAppIcon(app);
       if (src && img.src !== src) img.src = src;
+    }
+  });
+  document.querySelectorAll('.featured-card[data-open-pkg]').forEach((card) => {
+    const pkg = card.getAttribute('data-open-pkg');
+    const app = state.appsByPkg.get(pkg);
+    if (!app) return;
+    const src = resolveFeaturedBg(app);
+    if (!src) return;
+    let img = card.querySelector('img.featured-card-bg');
+    if (!img) {
+      img = document.createElement('img');
+      img.className = 'featured-card-bg';
+      img.setAttribute('data-app-og', pkg);
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      img.loading = 'lazy';
+      img.addEventListener('error', () => { img.hidden = true; });
+      card.prepend(img);
+    }
+    if (img.src !== src) {
+      img.hidden = false;
+      img.src = src;
     }
   });
 }
@@ -722,8 +767,10 @@ function renderHome() {
           <span>${esc(L.featuredSub || '')}</span>
         </div>
         <div class="featured-grid">
-          ${featuredList.map((fa) => `
-            <article class="featured-card" data-open-pkg="${esc(fa.packageName)}" tabindex="0" role="button">
+          ${featuredList.map((fa) => {
+            const bgSrc = resolveFeaturedBg(fa);
+            return `<article class="featured-card" data-open-pkg="${esc(fa.packageName)}" tabindex="0" role="button">
+              ${bgSrc ? `<img class="featured-card-bg" data-app-og="${esc(fa.packageName)}" src="${esc(bgSrc)}" alt="" aria-hidden="true" loading="lazy" onerror="this.hidden=true;" />` : ''}
               <div class="featured-card-top">
                 <img class="featured-card-icon" data-app-icon="${esc(fa.packageName)}" src="${esc(resolveAppIcon(fa))}" alt="${esc(fa.title)}" />
                 <div style="min-width:0;flex:1;">
@@ -736,8 +783,8 @@ function renderHome() {
                 <span>${esc([fa.developerName, `v${fa.version}`, fa.size].filter(Boolean).join(' · '))}</span>
                 <span class="btn btn-light btn-sm" style="min-height:30px;padding:0 10px;font-size:0.74rem;">${esc(L.details)}</span>
               </div>
-            </article>
-          `).join('')}
+            </article>`;
+          }).join('')}
         </div>
       </section>
     ` : ''}
