@@ -402,10 +402,19 @@ async function main() {
   }
 
   // 4) Export published apps using the canonical public schema (matches sync-live-seo.mjs)
+  // Also auto-backfill missing publishedAt once so latest-3 Featured ordering is exact.
   const appsSnap = await db.collection('apps').where('status', '==', 'published').get();
   const apps = [];
+  let backfilledApps = 0;
   for (const d of appsSnap.docs) {
     const data = d.data();
+    if (!data.publishedAt) {
+      const fallbackTs = data.createdAt || data.updatedAt || firebaseAdmin.firestore.FieldValue.serverTimestamp();
+      try {
+        await d.ref.update({ publishedAt: fallbackTs });
+        backfilledApps++;
+      } catch {}
+    }
     let dlCount = Number(data.downloadCount || 0);
     try {
       const cntSnap = await db.collection('download_events').where('packageName', '==', d.id).count().get();
@@ -445,7 +454,28 @@ async function main() {
   }
 
   // 5) Export STRICTLY public developer profiles (NO email, NO WhatsApp, NO private fields)
+  // Also auto-backfill missing developer_handles/{developerId} lock docs once for pre-existing accounts.
   const devsSnap = await db.collection('developers').get();
+  let backfilledHandles = 0;
+  for (const dDoc of devsSnap.docs) {
+    const dev = dDoc.data();
+    const devId = String(dev?.developerId || '').trim().toLowerCase();
+    const uid = String(dev?.uid || dDoc.id || '').trim();
+    if (!devId || !uid || !/^[a-z0-9][a-z0-9_-]{2,39}$/.test(devId)) continue;
+    const handleRef = db.doc(`developer_handles/${devId}`);
+    try {
+      const hSnap = await handleRef.get();
+      if (!hSnap.exists) {
+        await handleRef.set({
+          uid,
+          developerId: devId,
+          createdAt: dev.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        });
+        backfilledHandles++;
+      }
+    } catch {}
+  }
+
   const developers = devsSnap.docs
     .map((d) => d.data())
     .filter((d) => d && !d.banned && d.developerId)
@@ -477,7 +507,7 @@ async function main() {
   fs.writeFileSync(path.join(ROOT, 'data', 'apps.json'), JSON.stringify(apps, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(ROOT, 'data', 'developers.json'), JSON.stringify(developers, null, 2) + '\n', 'utf8');
 
-  console.log(`Synced: approved ${approvedCount}, deleted ${deletedCount} rejected release(s), exported ${apps.length} app(s) & ${developers.length} dev(s).`);
+  console.log(`Synced: approved ${approvedCount}, deleted ${deletedCount} rejected release(s), backfilled ${backfilledApps} app(s) & ${backfilledHandles} handle(s), exported ${apps.length} app(s) & ${developers.length} dev(s).`);
 }
 
 main().catch((err) => {

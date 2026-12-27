@@ -1,0 +1,44 @@
+name: Deploy Firestore Rules (miniappstorebd)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "firestore.rules"
+      - "firebase.json"
+      - ".github/workflows/deploy-rules.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check FIREBASE_SERVICE_ACCOUNT_JSON secret
+        id: sec
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$SA" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping automatic Firestore rules deploy: add FIREBASE_SERVICE_ACCOUNT_JSON in repo Settings -> Secrets -> Actions."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy firestore.rules to miniappstorebd
+        if: steps.sec.outputs.configured == 'true'
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          CREDS_FILE="$(mktemp)"
+          trap 'rm -f "$CREDS_FILE"' EXIT
+          printf '%s' "$SA" > "$CREDS_FILE"
+          PROJECT_ID="$(node -e "const s = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(s.project_id || 'miniappstorebd');" "$CREDS_FILE")"
+          export GOOGLE_APPLICATION_CREDENTIALS="$CREDS_FILE"
+          npx --yes firebase-tools deploy --only firestore:rules --project "$PROJECT_ID" --non-interactive
