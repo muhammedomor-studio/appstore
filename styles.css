@@ -456,6 +456,56 @@ main {
 .spotlight-meta { font-size: 0.78rem; color: #9aa0a6; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
 .spotlight-icon { width: 96px; height: 96px; border-radius: 22px; object-fit: cover; background: #222; flex-shrink: 0; }
 
+/* Auto Featured (Latest 3 published apps) */
+.featured-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.featured-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  background: var(--navy);
+  color: #f8f9fa;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.featured-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+.featured-card-top { display: flex; align-items: center; gap: 12px; }
+.featured-card-icon { width: 58px; height: 58px; border-radius: 15px; object-fit: cover; background: #222; flex-shrink: 0; }
+.featured-card-kicker { font-size: 0.72rem; font-weight: 700; color: #34d399; margin: 0 0 2px; }
+.featured-card h3 { margin: 0; font-size: 1rem; line-height: 1.25; color: #fff; }
+.featured-card-desc {
+  margin: 0;
+  font-size: 0.83rem;
+  color: #d2d6dc;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.featured-card-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: #9aa0a6;
+}
+@media (max-width: 900px) {
+  .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .featured-grid { grid-template-columns: 1fr; gap: 10px; }
+  .featured-card { padding: 14px; }
+}
+
 /* Section Head */
 .section-head {
   display: flex;
@@ -951,6 +1001,8 @@ main {
 .footer-feedback-btn:hover { border-color: var(--accent); color: var(--accent); }
 .footer-publish-link { font-size: 0.78rem; color: var(--ink-muted); text-decoration: underline; text-underline-offset: 3px; }
 .footer-publish-link:hover { color: var(--accent); }
+.footer-nav-link { font-size: 0.78rem; color: var(--ink-muted); background: none; border: none; padding: 0; cursor: pointer; text-decoration: none; }
+.footer-nav-link:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
 /* Responsive breakpoints */
 @media (max-width: 900px) {

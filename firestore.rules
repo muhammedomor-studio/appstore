@@ -1,0 +1,784 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitives ----
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidPkg(pkg) {
+      return pkg is string && pkg.size() >= 5 && pkg.size() <= 120 && pkg.matches('^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$');
+    }
+    function isValidDevId(devId) {
+      return devId is string && devId.size() >= 3 && devId.size() <= 40 && devId.matches('^[a-z0-9][a-z0-9_\\-]{2,39}$');
+    }
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'muhammedomor.dev@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+    function myEmailHash() {
+      return hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower();
+    }
+    function isRegistrationOpen() {
+      return !exists(/databases/$(database)/documents/store_config/main)
+        || !('registrationOpen' in get(/databases/$(database)/documents/store_config/main).data)
+        || get(/databases/$(database)/documents/store_config/main).data.registrationOpen != false;
+    }
+    function hasValidInviteFor(devId) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/developer_invites/$(myEmailHash()))
+        && get(/databases/$(database)/documents/developer_invites/$(myEmailHash())).data.used == false
+        && get(/databases/$(database)/documents/developer_invites/$(myEmailHash())).data.developerId == devId;
+    }
+    function isOptionalUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && (val == '' || val.matches('^https?://.*'));
+    }
+    function isOptionalJpegDataUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && (val == '' || val.matches('^data:image/(jpeg|png);base64,[A-Za-z0-9+/=]+$'));
+    }
+    function isStrictJpegDataUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && val.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$');
+    }
+    function isValidStringList(arr, maxCount, maxLen) {
+      return arr is list && arr.size() <= maxCount && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxLen));
+    }
+
+    // ---- Validation Helpers ----
+    function isValidStoreConfig(data) {
+      return data.keys().hasOnly([
+          'name', 'accountName', 'taglineEn', 'taglineBn', 'descEn', 'descBn',
+          'logoUrl', 'ogImageUrl', 'ghBuilderUrl', 'workerBaseUrl',
+          'telegramBotUsername', 'telegramChannelId', 'autoBroadcastEnabled', 'betaLabel',
+          'whatsapp', 'categories', 'featuredPkg', 'editorsPicks', 'autoApproveEnabled',
+          'minDelayMin', 'maxDelayMin', 'blockedKeywords', 'maintenanceMode', 'registrationOpen',
+          'termsEn', 'termsBn', 'privacyEn', 'privacyBn', 'updatedAt'
+        ])
+        && data.keys().hasAll(['name', 'accountName', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 60
+        && (!('taglineEn' in data) || (data.taglineEn is string && data.taglineEn.size() <= 240))
+        && (!('taglineBn' in data) || (data.taglineBn is string && data.taglineBn.size() <= 240))
+        && (!('descEn' in data) || (data.descEn is string && data.descEn.size() <= 300))
+        && (!('descBn' in data) || (data.descBn is string && data.descBn.size() <= 300))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 600))
+        && (!('ogImageUrl' in data) || (data.ogImageUrl is string && data.ogImageUrl.size() <= 600))
+        && (!('ghBuilderUrl' in data) || isOptionalUrl(data.ghBuilderUrl, 300))
+        && (!('workerBaseUrl' in data) || isOptionalUrl(data.workerBaseUrl, 300))
+        && (!('telegramBotUsername' in data) || (data.telegramBotUsername is string && data.telegramBotUsername.size() <= 64))
+        && (!('telegramChannelId' in data) || (data.telegramChannelId is string && data.telegramChannelId.size() <= 80))
+        && (!('autoBroadcastEnabled' in data) || data.autoBroadcastEnabled is bool)
+        && (!('betaLabel' in data) || data.betaLabel is bool)
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 32))
+        && (!('categories' in data) || isValidStringList(data.categories, 24, 40))
+        && (!('featuredPkg' in data) || (data.featuredPkg is string && data.featuredPkg.size() <= 120))
+        && (!('editorsPicks' in data) || isValidStringList(data.editorsPicks, 20, 120))
+        && (!('autoApproveEnabled' in data) || data.autoApproveEnabled is bool)
+        && (!('minDelayMin' in data) || (data.minDelayMin is int && data.minDelayMin >= 1 && data.minDelayMin <= 60))
+        && (!('maxDelayMin' in data) || (data.maxDelayMin is int && data.maxDelayMin >= 5 && data.maxDelayMin <= 240))
+        && (!('blockedKeywords' in data) || isValidStringList(data.blockedKeywords, 100, 60))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('registrationOpen' in data) || data.registrationOpen is bool)
+        && (!('termsEn' in data) || (data.termsEn is string && data.termsEn.size() <= 4000))
+        && (!('termsBn' in data) || (data.termsBn is string && data.termsBn.size() <= 4000))
+        && (!('privacyEn' in data) || (data.privacyEn is string && data.privacyEn.size() <= 4000))
+        && (!('privacyBn' in data) || (data.privacyBn is string && data.privacyBn.size() <= 4000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreAsset(data, assetId) {
+      return data.keys().hasAll(['assetId', 'dataUrl', 'mimeType', 'byteSize', 'updatedAt'])
+        && data.keys().hasOnly(['assetId', 'dataUrl', 'mimeType', 'byteSize', 'updatedAt'])
+        && data.assetId == assetId
+        && isOptionalJpegDataUrl(data.dataUrl, 160000) && data.dataUrl.size() > 20
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png']
+        && data.byteSize is int && data.byteSize > 0 && data.byteSize <= 125000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedApp(data, pkg) {
+      return data.keys().hasAll(['packageName', 'title', 'shortDesc', 'category', 'version', 'status', 'updatedAt'])
+        && data.keys().hasOnly([
+          'packageName', 'ownerId', 'developerId', 'developerName', 'title', 'shortDesc',
+          'fullDesc', 'category', 'tags', 'version', 'minAndroid', 'size', 'sha256',
+          'downloadUrl', 'releaseTag', 'releaseId', 'changelog',
+          'previousVersion', 'previousDownloadUrl', 'previousReleaseTag', 'previousSize', 'previousSha256',
+          'lastHealthCheckOk', 'lastHealthCheckAt',
+          'iconUrl', 'ogImageUrl', 'screenshotUrls',
+          'offline', 'noAds', 'featured', 'editorsPick', 'status', 'downloadCount',
+          'ratingAvg', 'ratingCount', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidPkg(pkg) && data.packageName == pkg
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.shortDesc is string && data.shortDesc.size() <= 160
+        && (!('fullDesc' in data) || (data.fullDesc is string && data.fullDesc.size() <= 4000))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && (!('tags' in data) || isValidStringList(data.tags, 12, 30))
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && (!('minAndroid' in data) || (data.minAndroid is string && data.minAndroid.size() <= 40))
+        && (!('size' in data) || (data.size is string && data.size.size() <= 32))
+        && (!('sha256' in data) || (data.sha256 is string && data.sha256.size() <= 128))
+        && (!('downloadUrl' in data) || isOptionalUrl(data.downloadUrl, 600))
+        && (!('releaseTag' in data) || (data.releaseTag is string && data.releaseTag.size() <= 160))
+        && (!('releaseId' in data) || (data.releaseId is int && data.releaseId >= 0))
+        && (!('changelog' in data) || (data.changelog is string && data.changelog.size() <= 1500))
+        && (!('previousVersion' in data) || (data.previousVersion is string && data.previousVersion.size() <= 32))
+        && (!('previousDownloadUrl' in data) || isOptionalUrl(data.previousDownloadUrl, 600))
+        && (!('previousReleaseTag' in data) || (data.previousReleaseTag is string && data.previousReleaseTag.size() <= 160))
+        && (!('previousSize' in data) || (data.previousSize is string && data.previousSize.size() <= 32))
+        && (!('previousSha256' in data) || (data.previousSha256 is string && data.previousSha256.size() <= 128))
+        && (!('lastHealthCheckOk' in data) || data.lastHealthCheckOk is bool)
+        && (!('lastHealthCheckAt' in data) || data.lastHealthCheckAt is timestamp)
+        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 600))
+        && (!('ogImageUrl' in data) || (data.ogImageUrl is string && data.ogImageUrl.size() <= 600))
+        && (!('screenshotUrls' in data) || isValidStringList(data.screenshotUrls, 10, 600))
+        && (!('offline' in data) || data.offline is bool)
+        && (!('noAds' in data) || data.noAds is bool)
+        && (!('featured' in data) || data.featured is bool)
+        && (!('editorsPick' in data) || data.editorsPick is bool)
+        && data.status is string && data.status in ['published', 'hidden', 'banned']
+        && (!('downloadCount' in data) || (data.downloadCount is int && data.downloadCount >= 0))
+        && (!('ratingAvg' in data) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
+        && (!('ratingCount' in data) || (data.ratingCount is int && data.ratingCount >= 0))
+        && (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() <= 128))
+        && (!('developerId' in data) || (data.developerId is string && data.developerId.size() <= 40))
+        && (!('developerName' in data) || (data.developerName is string && data.developerName.size() <= 60))
+        && (!('publishedAt' in data) || data.publishedAt is timestamp)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppMedia(data, pkg) {
+      return data.keys().hasAll(['packageName', 'kind', 'order', 'dataUrl', 'mimeType', 'byteSize', 'createdAt'])
+        && data.keys().hasOnly(['packageName', 'kind', 'order', 'dataUrl', 'mimeType', 'byteSize', 'createdAt'])
+        && data.packageName == pkg
+        && data.kind is string && data.kind in ['icon', 'og', 'screenshot']
+        && data.order is int && data.order >= 0 && data.order <= 12
+        && isStrictJpegDataUrl(data.dataUrl, 160000)
+        && data.mimeType == 'image/jpeg'
+        && data.byteSize is int && data.byteSize > 0 && data.byteSize <= 120000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppVersion(data, pkg) {
+      return data.keys().hasAll(['packageName', 'version', 'createdAt'])
+        && data.keys().hasOnly([
+          'packageName', 'version', 'changelog', 'size', 'sha256',
+          'downloadUrl', 'releaseTag', 'publishedAt', 'createdAt'
+        ])
+        && data.packageName == pkg
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && (!('changelog' in data) || (data.changelog is string && data.changelog.size() <= 1500))
+        && (!('size' in data) || (data.size is string && data.size.size() <= 32))
+        && (!('sha256' in data) || (data.sha256 is string && data.sha256.size() <= 128))
+        && (!('downloadUrl' in data) || isOptionalUrl(data.downloadUrl, 600))
+        && (!('releaseTag' in data) || (data.releaseTag is string && data.releaseTag.size() <= 160))
+        && (!('publishedAt' in data) || data.publishedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeveloper(data, uid) {
+      return data.keys().hasAll(['uid', 'developerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'developerId', 'displayName', 'bio', 'website', 'photoUrl',
+          'avatarDataUrl', 'coverDataUrl', 'socialLinks', 'telegramUsername', 'telegramLinked',
+          'followerCount', 'verified', 'banned', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && isValidDevId(data.developerId)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && (!('website' in data) || isOptionalUrl(data.website, 250))
+        && (!('photoUrl' in data) || isOptionalUrl(data.photoUrl, 500))
+        && (!('avatarDataUrl' in data) || isOptionalJpegDataUrl(data.avatarDataUrl, 120000))
+        && (!('coverDataUrl' in data) || isOptionalJpegDataUrl(data.coverDataUrl, 160000))
+        && (!('socialLinks' in data) || (data.socialLinks is map && data.socialLinks.keys().hasOnly(['github', 'youtube', 'facebook', 'x', 'telegram', 'instagram', 'linkedin'])))
+        && (!('telegramUsername' in data) || (data.telegramUsername is string && data.telegramUsername.size() <= 64))
+        && (!('telegramLinked' in data) || data.telegramLinked is bool)
+        && (!('followerCount' in data) || (data.followerCount is int && data.followerCount >= 0))
+        && (!('verified' in data) || data.verified is bool)
+        && (!('banned' in data) || data.banned is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeveloperPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'whatsapp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'whatsapp', 'telegramUserId', 'telegramUsername', 'telegramLinkedAt', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && data.email is string && data.email.size() <= 160
+        && data.whatsapp is string && data.whatsapp.size() <= 32
+        && (!('telegramUserId' in data) || (data.telegramUserId is string && data.telegramUserId.size() <= 32))
+        && (!('telegramUsername' in data) || (data.telegramUsername is string && data.telegramUsername.size() <= 64))
+        && (!('telegramLinkedAt' in data) || data.telegramLinkedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data, submissionId) {
+      return data.keys().hasAll([
+          'submissionId', 'ownerId', 'developerId', 'developerName', 'packageName',
+          'title', 'shortDesc', 'version', 'status', 'termsAccepted', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'submissionId', 'ownerId', 'developerId', 'developerName', 'submissionType',
+          'packageName', 'title', 'shortDesc', 'fullDesc', 'category', 'version',
+          'minAndroid', 'size', 'sha256', 'downloadUrl', 'releaseTag', 'releaseId', 'releaseDeleted',
+          'changelog', 'iconUrl', 'ogImageUrl', 'screenshotUrls', 'offline', 'noAds',
+          'hasPendingMedia', 'mediaCount', 'status', 'flaggedReason', 'adminNote',
+          'termsAccepted', 'publishAfterMs', 'createdAt', 'updatedAt'
+        ])
+        && data.submissionId == submissionId
+        && isValidId(data.ownerId)
+        && isValidDevId(data.developerId)
+        && data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 60
+        && (!('submissionType' in data) || (data.submissionType is string && data.submissionType in ['new', 'update']))
+        && isValidPkg(data.packageName)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 80
+        && data.shortDesc is string && data.shortDesc.size() >= 10 && data.shortDesc.size() <= 160
+        && (!('fullDesc' in data) || (data.fullDesc is string && data.fullDesc.size() <= 4000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 40))
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && (!('minAndroid' in data) || (data.minAndroid is string && data.minAndroid.size() <= 40))
+        && (!('size' in data) || (data.size is string && data.size.size() <= 32))
+        && (!('sha256' in data) || (data.sha256 is string && data.sha256.size() <= 128))
+        && (!('downloadUrl' in data) || isOptionalUrl(data.downloadUrl, 600))
+        && (!('releaseTag' in data) || (data.releaseTag is string && data.releaseTag.size() <= 160))
+        && (!('releaseId' in data) || (data.releaseId is int && data.releaseId >= 0))
+        && (!('releaseDeleted' in data) || data.releaseDeleted is bool)
+        && (!('changelog' in data) || (data.changelog is string && data.changelog.size() <= 1500))
+        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 600))
+        && (!('ogImageUrl' in data) || (data.ogImageUrl is string && data.ogImageUrl.size() <= 600))
+        && (!('screenshotUrls' in data) || isValidStringList(data.screenshotUrls, 8, 600))
+        && (!('offline' in data) || data.offline is bool)
+        && (!('noAds' in data) || data.noAds is bool)
+        && (!('hasPendingMedia' in data) || data.hasPendingMedia is bool)
+        && (!('mediaCount' in data) || (data.mediaCount is int && data.mediaCount >= 0 && data.mediaCount <= 10))
+        && data.status is string && data.status in ['pending', 'flagged', 'approved', 'rejected']
+        && (!('flaggedReason' in data) || (data.flaggedReason is string && data.flaggedReason.size() <= 300))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 600))
+        && data.termsAccepted is bool
+        && (!('publishAfterMs' in data) || (data.publishAfterMs is int && data.publishAfterMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmissionMedia(data, submissionId) {
+      return data.keys().hasAll(['submissionId', 'ownerId', 'kind', 'order', 'dataUrl', 'mimeType', 'byteSize', 'createdAt'])
+        && data.keys().hasOnly(['submissionId', 'ownerId', 'kind', 'order', 'dataUrl', 'mimeType', 'byteSize', 'createdAt'])
+        && data.submissionId == submissionId
+        && isValidId(data.ownerId)
+        && data.kind is string && data.kind in ['icon', 'og', 'screenshot']
+        && data.order is int && data.order >= 0 && data.order <= 10
+        && isStrictJpegDataUrl(data.dataUrl, 160000)
+        && data.mimeType == 'image/jpeg'
+        && data.byteSize is int && data.byteSize > 0 && data.byteSize <= 120000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeveloperInvite(data, inviteId) {
+      return data.keys().hasAll(['emailHash', 'developerId', 'createdBy', 'used', 'createdAt'])
+        && data.keys().hasOnly(['emailHash', 'emailLower', 'developerId', 'displayName', 'createdBy', 'used', 'usedByUid', 'createdAt', 'usedAt'])
+        && data.emailHash == inviteId
+        && isValidHex64(data.emailHash)
+        && (!('emailLower' in data) || (data.emailLower is string && data.emailLower.size() <= 160))
+        && isValidDevId(data.developerId)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60))
+        && isValidId(data.createdBy)
+        && data.used is bool
+        && (!('usedByUid' in data) || (data.usedByUid is string && data.usedByUid.size() <= 128))
+        && data.createdAt is timestamp
+        && (!('usedAt' in data) || data.usedAt is timestamp);
+    }
+
+    function isValidReview(data, reviewId) {
+      return data.keys().hasAll(['packageName', 'userId', 'userName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['packageName', 'userId', 'userName', 'userPhoto', 'rating', 'comment', 'developerReply', 'helpfulCount', 'createdAt', 'updatedAt'])
+        && isValidPkg(data.packageName)
+        && isValidId(data.userId)
+        && reviewId == data.packageName + '__' + data.userId
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+        && (!('userPhoto' in data) || isOptionalUrl(data.userPhoto, 500))
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 1000
+        && (!('developerReply' in data) || (data.developerReply is string && data.developerReply.size() <= 600))
+        && (!('helpfulCount' in data) || (data.helpfulCount is int && data.helpfulCount >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDownloadEvent(data, eventId) {
+      return data.keys().hasAll(['packageName', 'deviceId', 'version', 'completed', 'createdAt'])
+        && data.keys().hasOnly(['packageName', 'deviceId', 'version', 'completed', 'createdAt'])
+        && isValidPkg(data.packageName)
+        && isValidId(data.deviceId)
+        && eventId == data.packageName + '__' + data.deviceId
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.completed == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['packageName', 'reason', 'details', 'status', 'createdAt'])
+        && data.keys().hasOnly(['packageName', 'reason', 'details', 'status', 'createdAt'])
+        && isValidPkg(data.packageName)
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 60
+        && data.details is string && data.details.size() <= 600
+        && data.status == 'open'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFeedback(data, feedbackId) {
+      return data.keys().hasAll(['feedbackId', 'ownerId', 'developerId', 'developerName', 'category', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['feedbackId', 'ownerId', 'developerId', 'developerName', 'category', 'message', 'adminReply', 'status', 'source', 'createdAt', 'updatedAt'])
+        && data.feedbackId == feedbackId
+        && isValidId(data.ownerId)
+        && isValidDevId(data.developerId)
+        && data.developerName is string && data.developerName.size() >= 1 && data.developerName.size() <= 60
+        && data.category is string && data.category in ['bug', 'feature', 'improvement', 'other']
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1500
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 1000))
+        && data.status is string && data.status in ['open', 'planned', 'resolved']
+        && (!('source' in data) || (data.source is string && data.source in ['web', 'telegram']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTelegramLink(data, code) {
+      return data.keys().hasAll(['code', 'uid', 'developerId', 'expiresAtMs', 'used', 'createdAt'])
+        && data.keys().hasOnly(['code', 'uid', 'developerId', 'expectedUsername', 'expiresAtMs', 'used', 'createdAt'])
+        && data.code == code
+        && isValidId(data.uid)
+        && isValidDevId(data.developerId)
+        && (!('expectedUsername' in data) || (data.expectedUsername is string && data.expectedUsername.size() <= 64))
+        && data.expiresAtMs is int && data.expiresAtMs > 0
+        && data.used is bool
+        && data.createdAt is timestamp;
+    }
+
+    // ---- admins/{uid} ----
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ---- store_config/{docId} ----
+    match /store_config/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create, update: if isValidId(docId) && isAdmin() && isValidStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---- store_assets/{assetId} ----
+    match /store_assets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if false;
+      allow create, update: if isValidId(assetId) && isAdmin() && isValidStoreAsset(incoming(), assetId) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    // ---- apps/{packageName} (public live catalog; Admin writes) ----
+    match /apps/{packageName} {
+      allow get: if isValidPkg(packageName);
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isValidPkg(packageName) && isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time;
+      allow update: if isValidPkg(packageName) && isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time;
+      allow delete: if isValidPkg(packageName) && isAdmin();
+
+      match /media/{mediaId} {
+        allow get: if isValidPkg(packageName) && isValidId(mediaId);
+        allow list: if true;
+        allow create, update: if isValidPkg(packageName) && isValidId(mediaId) && isAdmin() && isValidAppMedia(incoming(), packageName) && incoming().createdAt == request.time;
+        allow delete: if isValidPkg(packageName) && isValidId(mediaId) && isAdmin();
+      }
+
+      // Version history & changelogs (public read; Admin/Worker writes)
+      match /versions/{versionId} {
+        allow get, list: if isValidPkg(packageName);
+        allow create, update: if isValidPkg(packageName) && isValidId(versionId) && isAdmin() && isValidAppVersion(incoming(), packageName) && incoming().createdAt == request.time;
+        allow delete: if isValidPkg(packageName) && isValidId(versionId) && isAdmin();
+      }
+
+      // Per-app daily download analytics (Worker writes; Owner/Admin read)
+      match /daily_downloads/{statId} {
+        allow get, list: if isValidPkg(packageName) && (
+          isAdmin() ||
+          (isVerified() && get(/databases/$(database)/documents/apps/$(packageName)).data.ownerId == request.auth.uid)
+        );
+        allow write: if false;
+      }
+    }
+
+    // ---- banned_packages/{packageName} ----
+    match /banned_packages/{packageName} {
+      allow get: if isValidPkg(packageName);
+      allow list: if isAdmin();
+      allow create, update: if isValidPkg(packageName) && isAdmin()
+        && incoming().keys().hasAll(['packageName', 'reason', 'createdAt'])
+        && incoming().keys().hasOnly(['packageName', 'reason', 'createdAt'])
+        && incoming().packageName == packageName
+        && incoming().reason is string && incoming().reason.size() <= 300
+        && incoming().createdAt == request.time;
+      allow delete: if isValidPkg(packageName) && isAdmin();
+    }
+
+    // ---- developer_handles/{developerId} (atomic unique handle lock) ----
+    match /developer_handles/{developerId} {
+      allow get: if isValidDevId(developerId);
+      allow list: if isAdmin();
+      allow create: if isValidDevId(developerId)
+        && isVerified()
+        && incoming().keys().hasAll(['uid', 'developerId', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'developerId', 'createdAt'])
+        && incoming().uid == request.auth.uid
+        && incoming().developerId == developerId
+        && incoming().createdAt == request.time
+        && (isAdmin() || isRegistrationOpen() || hasValidInviteFor(developerId));
+      allow update: if false;
+      allow delete: if isValidDevId(developerId) && isAdmin();
+    }
+
+    // ---- developer_invites/{emailHash} (admin email-based invites; NO passwords) ----
+    match /developer_invites/{inviteId} {
+      allow get: if isValidHex64(inviteId) && (isAdmin() || (isVerified() && inviteId == myEmailHash()));
+      allow list: if isAdmin();
+      allow create: if isValidHex64(inviteId)
+        && isAdmin()
+        && isValidDeveloperInvite(incoming(), inviteId)
+        && incoming().used == false
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidHex64(inviteId) && (
+        isAdmin() ||
+        (isVerified()
+          && inviteId == myEmailHash()
+          && existing().used == false
+          && incoming().used == true
+          && incoming().usedByUid == request.auth.uid
+          && incoming().usedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedAt'])
+        )
+      );
+      allow delete: if isValidHex64(inviteId) && isAdmin();
+    }
+
+    // ---- upload_releases/{releaseId} (server-only Worker release ownership lock) ----
+    match /upload_releases/{releaseId} {
+      allow read, write: if false;
+    }
+
+    // ---- developers/{uid} (public non-PII profile) ----
+    match /developers/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidDeveloper(incoming(), uid)
+        && (!('verified' in incoming()) || incoming().verified == false)
+        && (!('banned' in incoming()) || incoming().banned == false)
+        && (!('followerCount' in incoming()) || incoming().followerCount == 0)
+        && (isAdmin() || isRegistrationOpen() || hasValidInviteFor(incoming().developerId))
+        && !exists(/databases/$(database)/documents/developer_handles/$(incoming().developerId))
+        && existsAfter(/databases/$(database)/documents/developer_handles/$(incoming().developerId))
+        && getAfter(/databases/$(database)/documents/developer_handles/$(incoming().developerId)).data.uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isValidDeveloper(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().developerId == existing().developerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bio', 'website', 'photoUrl', 'avatarDataUrl', 'coverDataUrl', 'socialLinks', 'telegramUsername', 'updatedAt'
+            ])
+          ) ||
+          (isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])
+            && incoming().followerCount == (existing().followerCount is int ? existing().followerCount : 0) + 1
+            && !exists(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
+          ) ||
+          (isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])
+            && (existing().followerCount is int && existing().followerCount > 0)
+            && incoming().followerCount == existing().followerCount - 1
+            && exists(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+
+      // Developer followers (users follow/unfollow their own doc; dev & admin can read list)
+      match /followers/{followerUid} {
+        allow get: if isValidId(uid) && isValidId(followerUid) && (isAdmin() || isOwner(uid) || isOwner(followerUid));
+        allow list: if isValidId(uid) && (isAdmin() || isOwner(uid));
+        allow create: if isValidId(uid) && isValidId(followerUid)
+          && isOwner(followerUid)
+          && incoming().keys().hasAll(['followerUid', 'devUid', 'createdAt'])
+          && incoming().keys().hasOnly(['followerUid', 'devUid', 'createdAt'])
+          && incoming().followerUid == followerUid
+          && incoming().devUid == uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(uid) && isValidId(followerUid) && (isOwner(followerUid) || isAdmin());
+      }
+    }
+
+    // ---- developers_private/{uid} (PII isolated) ----
+    match /developers_private/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidDeveloperPrivate(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isValidDeveloperPrivate(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'whatsapp', 'telegramUsername', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // ---- submissions/{submissionId} ----
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isAdmin() || (isVerified() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(submissionId)
+        && isVerified()
+        && isValidSubmission(incoming(), submissionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && (!('flaggedReason' in incoming()) || incoming().flaggedReason == '')
+        && (!('publishAfterMs' in incoming()) || incoming().publishAfterMs == 0)
+        && (!('adminNote' in incoming()) || incoming().adminNote == '')
+        && incoming().termsAccepted == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/banned_packages/$(incoming().packageName))
+        && (
+          !exists(/databases/$(database)/documents/apps/$(incoming().packageName))
+          || get(/databases/$(database)/documents/apps/$(incoming().packageName)).data.ownerId == request.auth.uid
+        )
+        && (
+          !('releaseId' in incoming())
+          || incoming().releaseId == 0
+          || (
+            exists(/databases/$(database)/documents/upload_releases/$(string(incoming().releaseId)))
+            && get(/databases/$(database)/documents/upload_releases/$(string(incoming().releaseId))).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/upload_releases/$(string(incoming().releaseId))).data.packageName == incoming().packageName
+          )
+        )
+        && (
+          !('releaseTag' in incoming())
+          || incoming().releaseTag == ''
+          || (
+            'releaseId' in incoming()
+            && incoming().releaseId > 0
+            && exists(/databases/$(database)/documents/upload_releases/$(string(incoming().releaseId)))
+            && get(/databases/$(database)/documents/upload_releases/$(string(incoming().releaseId))).data.releaseTag == incoming().releaseTag
+          )
+        )
+        && exists(/databases/$(database)/documents/developers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.banned != true;
+      allow update: if isValidId(submissionId)
+        && isValidSubmission(incoming(), submissionId)
+        && incoming().submissionId == existing().submissionId
+        && incoming().ownerId == existing().ownerId
+        && incoming().packageName == existing().packageName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isVerified()
+            && existing().ownerId == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'shortDesc', 'fullDesc', 'category', 'version', 'minAndroid',
+              'size', 'sha256', 'downloadUrl', 'changelog', 'iconUrl', 'ogImageUrl',
+              'screenshotUrls', 'offline', 'noAds', 'hasPendingMedia', 'mediaCount', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(submissionId) && (
+        isAdmin() || (isVerified() && existing().ownerId == request.auth.uid && existing().status == 'pending')
+      );
+
+      match /media/{mediaId} {
+        allow get: if isValidId(submissionId) && isValidId(mediaId) && (
+          isAdmin() || (
+            isVerified() &&
+            get(/databases/$(database)/documents/submissions/$(submissionId)).data.ownerId == request.auth.uid
+          )
+        );
+        allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+        allow create: if isValidId(submissionId) && isValidId(mediaId)
+          && isVerified()
+          && isValidSubmissionMedia(incoming(), submissionId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/submissions/$(submissionId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/submissions/$(submissionId)).data.status in ['pending', 'flagged'];
+        allow update: if false;
+        allow delete: if isValidId(submissionId) && isValidId(mediaId) && (
+          isAdmin() || (
+            isVerified() &&
+            get(/databases/$(database)/documents/submissions/$(submissionId)).data.ownerId == request.auth.uid &&
+            get(/databases/$(database)/documents/submissions/$(submissionId)).data.status in ['pending', 'flagged']
+          )
+        );
+      }
+    }
+
+    // ---- download_events/{eventId} (100%-completed downloads; deduplicated per device) ----
+    match /download_events/{eventId} {
+      allow get: if eventId is string && eventId.size() <= 260 && eventId.matches('^[a-zA-Z0-9._\\-]+$');
+      allow list: if true;
+      allow create: if eventId is string && eventId.size() <= 260 && eventId.matches('^[a-zA-Z0-9._\\-]+$')
+        && isValidDownloadEvent(incoming(), eventId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/apps/$(incoming().packageName));
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---- reviews/{reviewId} ----
+    match /reviews/{reviewId} {
+      allow get: if reviewId is string && reviewId.size() <= 260 && reviewId.matches('^[a-zA-Z0-9._\\-]+$');
+      allow list: if true;
+      allow create: if reviewId is string && reviewId.size() <= 260 && reviewId.matches('^[a-zA-Z0-9._\\-]+$')
+        && isVerified()
+        && isValidReview(incoming(), reviewId)
+        && incoming().userId == request.auth.uid
+        && (!('developerReply' in incoming()) || incoming().developerReply == '')
+        && (!('helpfulCount' in incoming()) || incoming().helpfulCount == 0)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if reviewId is string && reviewId.size() <= 260 && reviewId.matches('^[a-zA-Z0-9._\\-]+$')
+        && isValidReview(incoming(), reviewId)
+        && incoming().packageName == existing().packageName
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isVerified() && existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'userPhoto', 'rating', 'comment', 'updatedAt'])) ||
+          (isVerified()
+            && get(/databases/$(database)/documents/apps/$(existing().packageName)).data.ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['developerReply', 'updatedAt'])) ||
+          (isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount', 'updatedAt'])
+            && incoming().helpfulCount == (existing().helpfulCount is int ? existing().helpfulCount : 0) + 1
+            && existsAfter(/databases/$(database)/documents/review_votes/$(reviewId + '__' + request.auth.uid)))
+        );
+      allow delete: if reviewId is string && reviewId.size() <= 260 && reviewId.matches('^[a-zA-Z0-9._\\-]+$') && (
+        isAdmin() || (isVerified() && existing().userId == request.auth.uid)
+      );
+    }
+
+    // ---- review_votes/{voteId} ----
+    match /review_votes/{voteId} {
+      allow get: if voteId is string && voteId.size() <= 400 && isVerified();
+      allow list: if isVerified() && resource.data.userId == request.auth.uid;
+      allow create: if voteId is string && voteId.size() <= 400
+        && isVerified()
+        && incoming().keys().hasAll(['reviewId', 'userId', 'createdAt'])
+        && incoming().keys().hasOnly(['reviewId', 'userId', 'createdAt'])
+        && incoming().userId == request.auth.uid
+        && voteId == incoming().reviewId + '__' + request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---- reports/{reportId} (abuse/gambling/porn/malware reports; Admin-only read) ----
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(reportId) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().status in ['open', 'resolved'];
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // ---- telegram_links/{code} (one-time safe linking; consumed by Cloudflare Worker) ----
+    match /telegram_links/{code} {
+      allow get: if isValidId(code) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(code)
+        && code.size() >= 6 && code.size() <= 32
+        && isVerified()
+        && isValidTelegramLink(incoming(), code)
+        && incoming().uid == request.auth.uid
+        && incoming().used == false
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/developers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.banned != true;
+      allow update: if false;
+      allow delete: if isValidId(code) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+    }
+
+    // ---- feedback/{feedbackId} (STRICTLY Developer-Account Only create; Admin manages) ----
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(feedbackId)
+        && isVerified()
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && (!('adminReply' in incoming()) || incoming().adminReply == '')
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/developers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.banned != true;
+      allow update: if isValidId(feedbackId) && isAdmin()
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+
+    // ---- daily_stats/{statId} (Worker-verified download analytics; read-only for Admin) ----
+    match /daily_stats/{statId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+  }
+}

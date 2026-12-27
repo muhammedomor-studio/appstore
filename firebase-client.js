@@ -303,13 +303,13 @@ export async function saveStoreConfig(payload) {
     betaLabel: payload.betaLabel !== false,
     whatsapp: String(payload.whatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
     categories: cleanStringList(payload.categories, 24, 40),
-    featuredPkg: String(payload.featuredPkg || '').trim().toLowerCase().slice(0, 120),
     editorsPicks: cleanStringList(payload.editorsPicks, 20, 120).map((s) => s.toLowerCase()),
-    autoApproveEnabled: Boolean(payload.autoApproveEnabled),
+    autoApproveEnabled: payload.autoApproveEnabled === true,
     minDelayMin: clampInt(payload.minDelayMin, 1, 60, 5),
     maxDelayMin: clampInt(payload.maxDelayMin, 5, 240, 7),
     blockedKeywords: cleanStringList(payload.blockedKeywords, 100, 60),
     maintenanceMode: Boolean(payload.maintenanceMode),
+    registrationOpen: payload.registrationOpen !== false,
     termsEn: String(payload.termsEn || '').trim().slice(0, 4000),
     termsBn: String(payload.termsBn || '').trim().slice(0, 4000),
     privacyEn: String(payload.privacyEn || '').trim().slice(0, 4000),
@@ -425,12 +425,14 @@ export async function adminSaveApp(appData) {
     screenshotUrls: cleanStringList(appData.screenshotUrls, 10, 600),
     offline: Boolean(appData.offline),
     noAds: Boolean(appData.noAds),
-    featured: Boolean(appData.featured),
     editorsPick: Boolean(appData.editorsPick),
     status: ['published', 'hidden', 'banned'].includes(appData.status) ? appData.status : 'published',
     downloadCount: Number.isInteger(appData.downloadCount) ? appData.downloadCount : (existing.exists() ? (existing.data().downloadCount || 0) : 0),
     ratingAvg: typeof appData.ratingAvg === 'number' ? appData.ratingAvg : (existing.exists() ? (existing.data().ratingAvg || 0) : 0),
     ratingCount: Number.isInteger(appData.ratingCount) ? appData.ratingCount : (existing.exists() ? (existing.data().ratingCount || 0) : 0),
+    publishedAt: existing.exists() && existing.data().publishedAt
+      ? existing.data().publishedAt
+      : (existing.exists() && existing.data().createdAt ? existing.data().createdAt : serverTimestamp()),
     createdAt: existing.exists() && existing.data().createdAt ? existing.data().createdAt : serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -589,6 +591,92 @@ export async function getDeveloperPrivate(uid) {
   }
 }
 
+export async function sha256Text(str) {
+  const bytes = new TextEncoder().encode(String(str || ''));
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function getMyDeveloperInvite(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return null;
+  const { db } = await getFirebase();
+  try {
+    const emailHash = await sha256Text(clean);
+    const snap = await getDoc(doc(db, 'developer_invites', emailHash));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return data && data.used === false ? { id: snap.id, ...data } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function adminListDeveloperInvites() {
+  const { db, auth } = await getFirebase();
+  try {
+    const snap = await getDocs(collection(db, 'developer_invites'));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'developer_invites', auth);
+  }
+}
+
+export async function adminCreateDeveloperInvite({ email, developerId, displayName = '', adminUid }) {
+  const { db, auth } = await getFirebase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+  const cleanId = String(developerId || '').trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
+  if (!DEV_ID_REGEX.test(cleanId)) {
+    throw new Error('Developer ID must be 3–40 chars (lowercase letters, numbers, - or _).');
+  }
+  const handleSnap = await getDoc(doc(db, 'developer_handles', cleanId)).catch(() => null);
+  if (handleSnap?.exists()) {
+    throw new Error(`Developer ID "@${cleanId}" is already registered.`);
+  }
+  const emailHash = await sha256Text(cleanEmail);
+  try {
+    const payload = {
+      emailHash,
+      emailLower: cleanEmail,
+      developerId: cleanId,
+      displayName: String(displayName || '').trim().slice(0, 60),
+      createdBy: adminUid,
+      used: false,
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'developer_invites', emailHash), payload);
+    return { id: emailHash, ...payload };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `developer_invites/${emailHash}`, auth);
+  }
+}
+
+export async function adminDeleteDeveloperInvite(emailHash) {
+  const { db, auth } = await getFirebase();
+  try {
+    await deleteDoc(doc(db, 'developer_invites', emailHash));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `developer_invites/${emailHash}`, auth);
+  }
+}
+
+export async function checkHandleAvailable(developerId) {
+  const cleanId = String(developerId || '').trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
+  if (!DEV_ID_REGEX.test(cleanId)) return false;
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDoc(doc(db, 'developer_handles', cleanId));
+    return !snap.exists();
+  } catch {
+    return true;
+  }
+}
+
 export async function saveDeveloperProfile({ user, developerId, displayName, bio, website, avatarDataUrl, coverDataUrl, socialLinks, whatsapp, telegramUsername }) {
   const { db, auth } = await getFirebase();
   const cleanId = String(developerId || '').trim().replace(/^@+/, '').toLowerCase().replace(/\s+/g, '');
@@ -607,14 +695,21 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
   const existing = await getDoc(ref);
   try {
     if (!existing.exists()) {
-      const taken = await getDocs(query(collection(db, 'developers'), where('developerId', '==', cleanId)));
-      if (!taken.empty && taken.docs[0].id !== user.uid) {
-        throw new Error(`Developer ID "${cleanId}" is already taken.`);
+      const handleRef = doc(db, 'developer_handles', cleanId);
+      const handleSnap = await getDoc(handleRef);
+      if (handleSnap.exists() && handleSnap.data().uid !== user.uid) {
+        throw new Error(`Developer ID "@${cleanId}" is already taken.`);
       }
+      const invite = await getMyDeveloperInvite(user.email);
+      if (invite && invite.developerId !== cleanId) {
+        throw new Error(`Your invite reserves Developer ID "@${invite.developerId}".`);
+      }
+
+      const batch = writeBatch(db);
       const createPayload = {
         uid: user.uid,
         developerId: cleanId,
-        displayName: String(displayName || user.displayName || cleanId).trim().slice(0, 60) || cleanId,
+        displayName: String(displayName || invite?.displayName || user.displayName || cleanId).trim().slice(0, 60) || cleanId,
         bio: String(bio || '').trim().slice(0, 400),
         website: cleanOptionalUrl(website, 250),
         photoUrl: cleanOptionalUrl(user.photoURL || '', 500),
@@ -628,7 +723,20 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         updatedAt: serverTimestamp(),
       };
       if (coverDataUrl !== undefined) createPayload.coverDataUrl = coverDataUrl || '';
-      await setDoc(ref, createPayload);
+      batch.set(handleRef, {
+        uid: user.uid,
+        developerId: cleanId,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(ref, createPayload);
+      if (invite?.id) {
+        batch.update(doc(db, 'developer_invites', invite.id), {
+          used: true,
+          usedByUid: user.uid,
+          usedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     } else {
       const updatePayload = {
         displayName: String(displayName || existing.data().displayName || cleanId).trim().slice(0, 60) || cleanId,
@@ -703,11 +811,11 @@ export async function uploadApkToWorker({
   if (!user) throw new Error('Please sign in with Google first.');
   const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
   if (!base) throw new Error('Direct APK upload service is not enabled yet.');
-  const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 520 * 1024 * 1024;
   const SINGLE_STREAM_LIMIT = 90 * 1024 * 1024;
   const CHUNK_BYTES = 45 * 1024 * 1024;
   if (file.size > MAX_TOTAL_BYTES) {
-    throw new Error('APK is over 200 MB. Direct upload supports up to 200 MB — for bigger APKs, please paste a direct https:// APK URL.');
+    throw new Error('APK is over 500 MB. Direct upload supports up to 500 MB — for bigger APKs, please paste a direct https:// APK URL.');
   }
   // Fast 4-byte ZIP/APK magic check before sending anything over mobile data
   try {
@@ -827,16 +935,56 @@ export async function uploadApkToWorker({
     });
   }
 
-  // Seamless chunked split-part upload for large APKs (90 MB to 200 MB)
+  // Seamless RESUMABLE chunked split-part upload for large APKs (90 MB to 500 MB+)
   const partCount = Math.ceil(file.size / CHUNK_BYTES);
-  const initData = await withRetry(() => xhrSend({
-    url: `${base}/upload-apk/init`,
-    body: JSON.stringify({ packageName: cleanPkg, version: cleanVer, totalSize: file.size, partCount }),
-    headers: { 'Content-Type': 'application/json' },
-  }));
-  const { releaseId, releaseTag, assetPrefix } = initData;
+  const resumeKey = `miniappstorebd_apk_resume_${cleanPkg}_${cleanVer}_${file.size}_${file.lastModified || 0}`;
+  const saveSession = (sess) => { try { localStorage.setItem(resumeKey, JSON.stringify(sess)); } catch {} };
+  const loadSession = () => { try { return JSON.parse(localStorage.getItem(resumeKey) || 'null'); } catch { return null; } };
+  const clearSession = () => { try { localStorage.removeItem(resumeKey); } catch {} };
+
+  let releaseId = 0;
+  let releaseTag = '';
+  let assetPrefix = '';
+  const doneParts = new Set();
+
+  const saved = loadSession();
+  if (saved?.releaseId > 0 && saved.assetPrefix) {
+    try {
+      const idToken = await user.getIdToken().catch(() => '');
+      const sr = await fetch(`${base}/upload-apk/status?pkg=${encodeURIComponent(cleanPkg)}&releaseId=${encodeURIComponent(String(saved.releaseId))}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (sr.ok) {
+        const sd = await sr.json();
+        if (sd?.exists && sd.assetPrefix) {
+          releaseId = Number(sd.releaseId);
+          releaseTag = sd.releaseTag || saved.releaseTag || '';
+          assetPrefix = sd.assetPrefix;
+          for (const p of sd.uploadedParts || []) {
+            const expectedSize = Math.min(CHUNK_BYTES, file.size - p.index * CHUNK_BYTES);
+            if (p.size === expectedSize) doneParts.add(Number(p.index));
+          }
+        } else {
+          clearSession();
+        }
+      }
+    } catch {}
+  }
+
+  if (!releaseId) {
+    const initData = await withRetry(() => xhrSend({
+      url: `${base}/upload-apk/init`,
+      body: JSON.stringify({ packageName: cleanPkg, version: cleanVer, totalSize: file.size, partCount }),
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    releaseId = initData.releaseId;
+    releaseTag = initData.releaseTag;
+    assetPrefix = initData.assetPrefix;
+    saveSession({ releaseId, releaseTag, assetPrefix, partCount, done: [] });
+  }
 
   const cleanupDraft = async () => {
+    clearSession();
     try {
       const idToken = await user.getIdToken().catch(() => '');
       await fetch(`${base}/upload-apk/abort`, {
@@ -853,6 +1001,14 @@ export async function uploadApkToWorker({
       const start = i * CHUNK_BYTES;
       const end = Math.min(file.size, start + CHUNK_BYTES);
       const blob = file.slice(start, end);
+      if (doneParts.has(i)) {
+        completedBytes += blob.size;
+        if (onProgress) {
+          const pct = Math.min(98, Math.round((completedBytes / file.size) * 100));
+          onProgress(pct, completedBytes, file.size, 0, 0, i + 1, partCount);
+        }
+        continue;
+      }
       await withRetry(() => xhrSend({
         url: `${base}/upload-apk/chunk`,
         body: blob,
@@ -876,6 +1032,8 @@ export async function uploadApkToWorker({
         },
       }));
       completedBytes += blob.size;
+      doneParts.add(i);
+      saveSession({ releaseId, releaseTag, assetPrefix, partCount, done: [...doneParts] });
     }
 
     const done = await withRetry(() => xhrSend({
@@ -884,10 +1042,14 @@ export async function uploadApkToWorker({
       headers: { 'Content-Type': 'application/json' },
     }));
     if (!done.downloadUrl) throw new Error('Chunked upload completion missing download URL.');
+    clearSession();
     if (onProgress) onProgress(100, file.size, file.size, 0, 0, partCount, partCount);
     return done;
   } catch (err) {
-    await cleanupDraft();
+    // Only delete the draft release on explicit user cancel — keep completed chunks for resume on network errors!
+    if (err?.cancelled || signal?.aborted) {
+      await cleanupDraft();
+    }
     throw err;
   }
 }
@@ -1059,6 +1221,7 @@ export async function createSubmission({
 
   const submissionId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   try {
+    // P0: Always submit as 'pending' with empty flaggedReason & publishAfterMs: 0; server performs review checks.
     await setDoc(doc(db, 'submissions', submissionId), {
       submissionId,
       ownerId: user.uid,
@@ -1086,11 +1249,11 @@ export async function createSubmission({
       noAds: Boolean(noAds),
       hasPendingMedia: mediaItems.length > 0,
       mediaCount: mediaItems.length,
-      status: matchedKw ? 'flagged' : 'pending',
-      flaggedReason: matchedKw ? `Auto-flagged keyword: "${matchedKw}"` : '',
+      status: 'pending',
+      flaggedReason: '',
       adminNote: '',
       termsAccepted: true,
-      publishAfterMs,
+      publishAfterMs: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1174,6 +1337,10 @@ export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
       });
     }
     const existing = await getAppDoc(pkg);
+    // P0: Prevent app takeover — refuse approving an update owned by a different developer
+    if (existing && existing.ownerId && sub.ownerId && existing.ownerId !== sub.ownerId) {
+      throw new Error('Ownership mismatch: this package name already belongs to another developer.');
+    }
     await adminSaveApp({
       packageName: pkg,
       ownerId: sub.ownerId,
@@ -1197,7 +1364,6 @@ export async function adminApproveAndPublishSubmission(sub, adminNote = '') {
       screenshotUrls: Array.isArray(sub.screenshotUrls) ? sub.screenshotUrls : (existing?.screenshotUrls || []),
       offline: Boolean(sub.offline),
       noAds: Boolean(sub.noAds),
-      featured: existing?.featured || false,
       editorsPick: existing?.editorsPick || false,
       status: 'published',
       downloadCount: existing?.downloadCount || 0,

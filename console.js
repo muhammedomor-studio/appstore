@@ -7,7 +7,7 @@ import {
   getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=9';
+} from '/appstore/i18n.js?v=10';
 import {
   ADMIN_EMAIL, PKG_REGEX, DEV_ID_REGEX, SOCIAL_KEYS,
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
@@ -17,12 +17,13 @@ import {
   listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
   listBannedPackages, banPackage, unbanPackage,
   getDeveloperProfile, getDeveloperPrivate, saveDeveloperProfile, listAllDevelopers, adminUpdateDeveloperFlags,
+  getMyDeveloperInvite, adminListDeveloperInvites, adminCreateDeveloperInvite, adminDeleteDeveloperInvite, checkHandleAvailable,
   createSubmission, listMySubmissions, listAllSubmissions, listSubmissionMedia,
   updateSubmissionStatus, adminApproveAndPublishSubmission, deleteSubmission,
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=11';
+} from '/appstore/firebase-client.js?v=12';
 
 const BASE = '/appstore';
 
@@ -47,6 +48,7 @@ const state = {
   ogAsset: null,
   profile: null,
   priv: null,
+  myInvite: null,
   mySubs: [],
   myApps: [],
   myFeedbacks: [],
@@ -55,6 +57,7 @@ const state = {
   allApps: [],
   allSubs: [],
   allDevs: [],
+  allInvites: [],
   allReports: [],
   allReviews: [],
   allFeedbacks: [],
@@ -85,6 +88,14 @@ function esc(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function safeImgSrc(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
+  if (/^https?:\/\//i.test(s) || s.startsWith('/appstore/')) return s;
+  return '';
 }
 
 function showToast(msg, ms = 2800) {
@@ -191,7 +202,7 @@ async function withBusy(title, sub, fn) {
 // ============================================================
 // NON-BLOCKING BACKGROUND APK UPLOAD MANAGER
 // ============================================================
-const MAX_DIRECT_APK_BYTES = 200 * 1024 * 1024;
+const MAX_DIRECT_APK_BYTES = 520 * 1024 * 1024;
 const bgJobs = new Map();
 let bgJobSeq = 0;
 let activeWakeLock = null;
@@ -511,6 +522,9 @@ async function loadWorkspace() {
   state.priv = priv;
   state.mySubs = mySubs || [];
   state.myFeedbacks = myFeedbacks || [];
+  state.myInvite = (!profile && !state.isAdmin && state.user.email)
+    ? await getMyDeveloperInvite(state.user.email).catch(() => null)
+    : null;
   try {
     const pubApps = await listPublishedApps();
     state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
@@ -528,10 +542,11 @@ async function loadWorkspace() {
   if (state.isAdmin) {
     const allowed = ['analytics', 'queue', 'apps', 'reports', 'feedback', 'devs', 'reviews', 'settings', 'bans'];
     state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : 'analytics');
-    const [allApps, allSubs, allDevs, allReports, allReviews, allFeedbacks, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
+    const [allApps, allSubs, allDevs, allInvites, allReports, allReviews, allFeedbacks, bannedPkgs, logoAsset, ogAsset] = await Promise.all([
       listAllAppsAdmin().catch(() => []),
       listAllSubmissions().catch(() => []),
       listAllDevelopers().catch(() => []),
+      adminListDeveloperInvites().catch(() => []),
       listReportsAdmin().catch(() => []),
       listAllReviewsAdmin().catch(() => []),
       listAllFeedbackAdmin().catch(() => []),
@@ -542,6 +557,7 @@ async function loadWorkspace() {
     state.allApps = allApps || [];
     state.allSubs = allSubs || [];
     state.allDevs = allDevs || [];
+    state.allInvites = allInvites || [];
     state.allReports = allReports || [];
     state.allReviews = allReviews || [];
     state.allFeedbacks = allFeedbacks || [];
@@ -740,6 +756,20 @@ function renderDevMySubsTab(body) {
 function renderDevProfileTab(body) {
   const bn = state.lang === 'bn';
   const p = state.profile;
+  const invite = !p ? state.myInvite : null;
+  const regClosed = !p && !state.isAdmin && state.storeConfig?.registrationOpen === false && !invite;
+  if (regClosed) {
+    body.innerHTML = `<div class="panel" style="max-width:560px;margin:10px auto;">
+      <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'নতুন ডেভেলপার রেজিস্ট্রেশন বন্ধ আছে' : 'Developer registration is closed'}</h2>
+      <p style="margin:0 0 14px;color:var(--ink-secondary);font-size:0.9rem;line-height:1.55;">
+        ${bn
+          ? 'বর্তমানে নতুন ডেভেলপার অ্যাকাউন্ট খোলা সাময়িকভাবে বন্ধ আছে। আপনার ইমেইলে ইনভাইট পাঠানো হয়ে থাকলে সেই একই Google অ্যাকাউন্ট দিয়ে লগইন করুন।'
+          : 'New developer sign-ups are currently closed. If you received an invite, please sign in with that invited Google account.'}
+      </p>
+      <a class="btn btn-outline btn-sm" href="${BASE}/">${bn ? '← স্টোরে ফিরে যান' : '← Back to App Store'}</a>
+    </div>`;
+    return;
+  }
   const social = p?.socialLinks || {};
   const avatarSrc = state.profAvatar !== undefined
     ? (state.profAvatar?.dataUrl || state.user.photoURL || '/appstore/assets/logo.png')
@@ -783,7 +813,9 @@ function renderDevProfileTab(body) {
         <button type="button" class="btn btn-outline btn-sm" id="copy-prof-share-btn" data-url="${esc(shareUrl)}">${bn ? 'শেয়ার লিংক কপি (প্রিভিউসহ)' : 'Copy Share Link'}</button>
         <a class="btn btn-outline btn-sm" href="${esc(liveUrl)}" target="_blank">${bn ? 'দেখুন' : 'Open'}</a>
       </div>
-    </div>` : `<div class="notice" style="margin-bottom:14px;">${bn ? 'অ্যাপ সাবমিট করার আগে একটি ইউনিক ইউজারনেম (Developer ID) তৈরি করুন।' : 'Create a unique Developer ID before submitting apps.'}</div>`}
+    </div>` : invite
+      ? `<div class="notice notice-ok" style="margin-bottom:14px;">${bn ? `আপনার Google অ্যাকাউন্টটি <strong>@${esc(invite.developerId)}</strong> আইডির জন্য ইনভাইটেড — নিচের ফর্মটি সেভ করলেই প্রোফাইল চালু হবে।` : `Your Google account is invited for <strong>@${esc(invite.developerId)}</strong> — save this form to activate your profile.`}</div>`
+      : `<div class="notice" style="margin-bottom:14px;">${bn ? 'অ্যাপ সাবমিট করার আগে একটি ইউনিক ইউজারনেম (Developer ID) তৈরি করুন।' : 'Create a unique Developer ID before submitting apps.'}</div>`}
     ${verifyBanner}
 
     <form id="dev-profile-form">
@@ -816,13 +848,13 @@ function renderDevProfileTab(body) {
       <div class="form-grid">
         <div class="form-group">
           <label>${bn ? 'ডেভেলপার আইডি (@ ছাড়া) *' : 'Developer ID (without @) *'}</label>
-          <input class="input mono" id="pf-devid" required maxlength="40" value="${esc(p?.developerId || '')}" ${p ? 'readonly' : ''} placeholder="muhammedomor369" autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <input class="input mono" id="pf-devid" required maxlength="40" value="${esc(p?.developerId || invite?.developerId || '')}" ${(p || invite) ? 'readonly' : ''} placeholder="muhammedomor369" autocomplete="off" autocapitalize="none" spellcheck="false" />
           <span class="form-hint">${bn ? 'ছোট হাতের ইংরেজি অক্ষর (a–z), সংখ্যা (0–9), - বা _ দিন। @ বা স্পেস দেবেন না (স্থায়ী)।' : 'Use 3–40 lowercase letters (a–z), numbers (0–9), - or _. No @ or spaces (permanent).'}</span>
           <span class="form-hint" id="pf-devid-err" style="color:var(--danger);display:none;"></span>
         </div>
         <div class="form-group">
           <label>${bn ? 'ডিসপ্লে নাম (ঐচ্ছিক)' : 'Display Name (optional)'}</label>
-          <input class="input" id="pf-name" maxlength="60" value="${esc(p?.displayName || state.user.displayName || '')}" placeholder="${bn ? 'খালি রাখলে আইডি দেখানো হবে' : 'Defaults to your Developer ID'}" />
+          <input class="input" id="pf-name" maxlength="60" value="${esc(p?.displayName || invite?.displayName || state.user.displayName || '')}" placeholder="${bn ? 'খালি রাখলে আইডি দেখানো হবে' : 'Defaults to your Developer ID'}" />
         </div>
         <div class="form-group full">
           <label>${bn ? 'বায়ো' : 'Bio'}</label>
@@ -956,6 +988,17 @@ function renderDevProfileTab(body) {
       if (devIdErr) { devIdErr.textContent = msg; devIdErr.style.display = 'block'; }
       document.getElementById('pf-devid').focus();
       return showToast(msg);
+    }
+    if (!p && !invite) {
+      const available = await checkHandleAvailable(devId).catch(() => true);
+      if (!available) {
+        const msg = bn
+          ? `Developer ID "@${devId}" ইতিমধ্যেই ব্যবহৃত হচ্ছে। অন্য একটি বেছে নিন।`
+          : `Developer ID "@${devId}" is already taken. Please pick another.`;
+        if (devIdErr) { devIdErr.textContent = msg; devIdErr.style.display = 'block'; }
+        document.getElementById('pf-devid').focus();
+        return showToast(msg);
+      }
     }
     const socialLinks = {};
     body.querySelectorAll('[data-social]').forEach((inp) => { socialLinks[inp.dataset.social] = inp.value.trim(); });
@@ -1143,7 +1186,7 @@ function renderDevSubmitTab(body) {
           <label>${bn ? 'সরাসরি APK ফাইল আপলোড করুন (.apk)' : 'Upload APK File Directly (.apk)'}</label>
           <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
           <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.workerBaseUrl
-            ? (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে এবং সাবমিটের সময় সরাসরি আপলোড হবে (লিংক লাগবে না)।' : 'Size and SHA-256 auto-fill and your APK uploads directly on submit — no link needed.')
+            ? (bn ? 'সর্বোচ্চ ৫০০ MB পর্যন্ত সরাসরি রিজিউমেবল আপলোড (ব্যাকগ্রাউন্ডে আপলোড হয়)। এর বড় APK হলে নিচে সরাসরি https:// লিংক দিন।' : 'Direct resumable upload up to 500 MB (runs in background). For >500 MB, paste a direct https:// link below.')
             : (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে; আপলোড সার্ভিস চালু না থাকা পর্যন্ত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Selecting an APK auto-fills size & SHA-256; paste a direct https:// link below until direct upload is enabled.')}</span>
           <div id="sf-apk-progress"></div>
         </div>
@@ -1294,7 +1337,7 @@ function renderDevSubmitTab(body) {
     const grid = document.getElementById('sf-shots-grid');
     if (!grid) return;
     grid.innerHTML = state.subShots.map((m, i) => `<div class="shot-admin-item">
-      <img src="${m.dataUrl}" alt="" />
+      <img src="${esc(safeImgSrc(m.dataUrl))}" alt="" />
       <div class="shot-admin-foot"><span>${kbLabel(m.byteSize)}</span><button type="button" data-rm-subshot="${i}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div>
     </div>`).join('');
     grid.querySelectorAll('[data-rm-subshot]').forEach((b) => {
@@ -1382,14 +1425,14 @@ function renderDevSubmitTab(body) {
       if (hint) {
         hint.innerHTML = `<span style="color:var(--danger);font-weight:600;">${
           bn
-            ? `এই APK টি ${mb} (ডাইরেক্ট আপলোড লিমিট ২০০ MB)। বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Release) দিন।`
-            : `This APK is ${mb} (direct upload limit is 200 MB). For larger APKs, paste a direct https:// link below (e.g. GitHub Release).`
+            ? `এই APK টি ${mb} (ডাইরেক্ট আপলোড লিমিট ৫০০ MB)। বড় APK এর জন্য নিচে সরাসরি https:// লিংক দিন।`
+            : `This APK is ${mb} (direct upload limit is 500 MB). For larger APKs, paste a direct https:// link below.`
         }</span>`;
       }
       showToast(
         bn
-          ? 'APK টি ২০০ MB এর বেশি — ডাইরেক্ট https:// লিংক ব্যবহার করুন।'
-          : 'APK exceeds 200 MB — please use a direct https:// APK URL.',
+          ? 'APK টি ৫০০ MB এর বেশি — ডাইরেক্ট https:// লিংক ব্যবহার করুন।'
+          : 'APK exceeds 500 MB — please use a direct https:// APK URL.',
         5000
       );
       collectAndSaveDraft();
@@ -1431,12 +1474,12 @@ function renderDevSubmitTab(body) {
       return showToast(bn ? 'একটি .apk ফাইল আপলোড করুন অথবা সঠিক https:// লিংক দিন।' : 'Please choose an .apk file or enter a valid https:// URL.');
     }
 
-    // Check direct-upload 200 MB cap upfront before sending any data
+    // Check direct-upload 500 MB+ cap upfront before sending any data
     if (state.subApkFile && workerBase && state.subApkFile.size > MAX_DIRECT_APK_BYTES) {
       const mb = (state.subApkFile.size / 1048576).toFixed(1);
       const msg = bn
-        ? `এই APK টি ${mb} MB। ডাইরেক্ট আপলোডে সর্বোচ্চ ২০০ MB সাপোর্ট করে — বড় APK এর জন্য নিচে সরাসরি https:// লিংক (যেমন GitHub Releases) পেস্ট করুন।`
-        : `This APK is ${mb} MB. Direct upload supports up to 200 MB — for larger APKs, paste a direct https:// APK link below (e.g. GitHub Releases).`;
+        ? `এই APK টি ${mb} MB। ডাইরেক্ট আপলোডে সর্বোচ্চ ৫০০ MB সাপোর্ট করে — বড় APK এর জন্য নিচে সরাসরি https:// লিংক পেস্ট করুন।`
+        : `This APK is ${mb} MB. Direct upload supports up to 500 MB — for larger APKs, paste a direct https:// APK link below.`;
       if (progSlot) {
         progSlot.innerHTML = `<div class="notice notice-warn" style="margin-top:8px;">${esc(msg)}</div>`;
       }
@@ -1582,7 +1625,7 @@ function renderAdmAnalytics(body) {
       <div class="kpi-card"><div class="kpi-val">${state.allReviews.length}</div><div class="kpi-lbl">Total Reviews</div></div>
       <div class="kpi-card"><div class="kpi-val">${state.allDevs.length}</div><div class="kpi-lbl">Developers (${verifiedDevs} ✓)</div></div>
       <div class="kpi-card"><div class="kpi-val">${state.bannedPkgs.length}</div><div class="kpi-lbl">Banned Packages</div></div>
-      <div class="kpi-card"><div class="kpi-val">${state.storeConfig?.autoApproveEnabled !== false ? 'ON' : 'OFF'}</div><div class="kpi-lbl">Auto-Approve (${state.storeConfig?.minDelayMin ?? 5}–${state.storeConfig?.maxDelayMin ?? 7}m)</div></div>
+      <div class="kpi-card"><div class="kpi-val">${state.storeConfig?.autoApproveEnabled === true ? 'ON' : 'OFF'}</div><div class="kpi-lbl">Auto-Approve (${state.storeConfig?.minDelayMin ?? 5}–${state.storeConfig?.maxDelayMin ?? 7}m)</div></div>
     </div>
     <div class="panel">
       <h2 style="margin:0 0 10px;font-size:1.1rem;">Top Apps</h2>
@@ -1609,14 +1652,13 @@ function renderAdmQueue(body) {
     </div>
     <div class="panel">
       ${list.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No submissions in this queue.</p>` : list.map((s) => {
-        const dueMin = s.publishAfterMs ? Math.round((s.publishAfterMs - Date.now()) / 60000) : null;
         return `<div class="list-row">
           <div class="list-row-meta">
             <div style="font-weight:700;">${esc(s.title)} <span class="mono" style="font-weight:400;">v${esc(s.version)}</span></div>
             <div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${esc(s.packageName)} · by @${esc(s.developerId)} (${esc(s.submissionType || 'new')})</div>
             <div style="font-size:0.8rem;margin-top:4px;">
               <span class="status-${esc(s.status)}">${esc(s.status.toUpperCase())}</span>
-              ${s.status === 'pending' && dueMin !== null ? ` · <span style="color:var(--ink-muted);">Auto-publish in ${dueMin > 0 ? `${dueMin} min` : 'next cron run'}</span>` : ''}
+              ${s.status === 'pending' ? ` · <span style="color:var(--ink-muted);">${state.storeConfig?.autoApproveEnabled === true ? 'Pending server review' : 'Manual approval required'}</span>` : ''}
             </div>
             ${s.flaggedReason ? `<div class="notice notice-error" style="margin-top:6px;padding:6px 10px;font-size:0.78rem;">⚠️ ${esc(s.flaggedReason)}</div>` : ''}
             <div style="font-size:0.8rem;color:var(--ink-secondary);margin-top:4px;">${esc(s.shortDesc)}</div>
@@ -1641,7 +1683,7 @@ function renderAdmQueue(body) {
       const id = btn.dataset.viewMedia;
       const slot = document.getElementById(`sub-media-${id}`);
       const items = await listSubmissionMedia(id);
-      slot.innerHTML = `<div class="shot-admin-grid">${items.map((m) => `<div class="shot-admin-item"><img src="${m.dataUrl}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><span>${kbLabel(m.byteSize)}</span></div></div>`).join('')}</div>`;
+      slot.innerHTML = `<div class="shot-admin-grid">${items.map((m) => `<div class="shot-admin-item"><img src="${esc(safeImgSrc(m.dataUrl))}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><span>${kbLabel(m.byteSize)}</span></div></div>`).join('')}</div>`;
     });
   });
   body.querySelectorAll('[data-approve-sub]').forEach((btn) => {
@@ -1736,7 +1778,7 @@ function renderAdmApps(body) {
       ${state.allApps.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No published apps yet.</p>` : state.allApps.map((a) => `
         <div class="list-row">
           <div class="list-row-meta">
-            <div style="font-weight:700;">${esc(a.title)} <span class="mono" style="font-weight:400;">v${esc(a.version)}</span> ${a.featured ? '⭐' : ''} ${a.editorsPick ? '🏅' : ''}</div>
+            <div style="font-weight:700;">${esc(a.title)} <span class="mono" style="font-weight:400;">v${esc(a.version)}</span> ${a.editorsPick ? '🏅' : ''}</div>
             <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${esc(a.packageName)} · ${esc(a.developerName)}</div>
             <div style="font-size:0.8rem;"><span class="status-${esc(a.status)}">${esc(a.status.toUpperCase())}</span> · ${a.downloadCount || 0} completed downloads</div>
           </div>
@@ -1917,8 +1959,8 @@ function renderAdmAppEditor(body) {
         <div class="form-group full" style="display:flex;flex-wrap:wrap;flex-direction:row;gap:14px;">
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-offline" ${existing?.offline ? 'checked' : ''} /> Offline</label>
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-noads" ${existing?.noAds ? 'checked' : ''} /> No ads</label>
-          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-featured" ${existing?.featured ? 'checked' : ''} /> Featured</label>
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="af-editors" ${existing?.editorsPick ? 'checked' : ''} /> Editor's Pick</label>
+          <span class="form-hint" style="margin:0;align-self:center;">(Featured automatically shows the 3 most recently published apps)</span>
         </div>
         <div class="form-group">
           <label>Upload Compressed Icon</label>
@@ -1940,7 +1982,7 @@ function renderAdmAppEditor(body) {
         <div style="margin-top:12px;">
           <div style="font-size:0.82rem;font-weight:600;">Stored Media (${state.editExistingMedia.length})</div>
           <div class="shot-admin-grid">
-            ${state.editExistingMedia.map((m) => `<div class="shot-admin-item"><img src="${m.dataUrl}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><button type="button" data-del-media="${esc(m.id)}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div></div>`).join('')}
+            ${state.editExistingMedia.map((m) => `<div class="shot-admin-item"><img src="${esc(safeImgSrc(m.dataUrl))}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><button type="button" data-del-media="${esc(m.id)}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;">×</button></div></div>`).join('')}
           </div>
         </div>
       ` : ''}
@@ -2000,7 +2042,6 @@ function renderAdmAppEditor(body) {
           screenshotUrls: existing?.screenshotUrls || [],
           offline: document.getElementById('af-offline').checked,
           noAds: document.getElementById('af-noads').checked,
-          featured: document.getElementById('af-featured').checked,
           editorsPick: document.getElementById('af-editors').checked,
           status: document.getElementById('af-status').value,
         });
@@ -2056,7 +2097,39 @@ function renderAdmReports(body) {
 }
 
 function renderAdmDevs(body) {
-  body.innerHTML = `<div class="panel">
+  body.innerHTML = `<div class="panel" style="margin-bottom:16px;">
+    <h2 style="margin:0 0 6px;font-size:1.15rem;">Email-Based Developer Invites</h2>
+    <p class="form-hint" style="margin:0 0 12px;">Invite a developer by their Google email and assign their unique @Developer ID. No passwords — they simply sign in with Google.</p>
+    <form id="adm-invite-form" class="form-grid" style="margin-bottom:14px;">
+      <div class="form-group">
+        <label>Google Email *</label>
+        <input class="input" id="inv-email" type="email" required maxlength="160" placeholder="developer@gmail.com" />
+      </div>
+      <div class="form-group">
+        <label>Assigned @Developer ID *</label>
+        <input class="input mono" id="inv-devid" required maxlength="40" placeholder="theirhandle" />
+      </div>
+      <div class="form-group">
+        <label>Display Name (optional)</label>
+        <input class="input" id="inv-name" maxlength="60" placeholder="Optional display name" />
+      </div>
+      <div class="form-group" style="justify-content:flex-end;">
+        <button type="submit" class="btn btn-primary btn-sm" style="width:fit-content;">+ Create Invite</button>
+      </div>
+    </form>
+    ${state.allInvites.length === 0 ? `<p style="color:var(--ink-muted);margin:0;font-size:0.86rem;">No invites created yet.</p>` : state.allInvites.map((inv) => `
+      <div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">@${esc(inv.developerId)} ${inv.displayName ? `· ${esc(inv.displayName)}` : ''} ${inv.used ? '<span class="status-approved">(USED)</span>' : '<span class="status-pending">(PENDING)</span>'}</div>
+          <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${esc(inv.emailLower || inv.emailHash)}</div>
+        </div>
+        <div class="list-row-actions">
+          <button type="button" class="btn btn-danger-outline btn-sm" data-del-invite="${esc(inv.id)}">Delete</button>
+        </div>
+      </div>
+    `).join('')}
+  </div>
+  <div class="panel">
     <h2 style="margin:0 0 10px;font-size:1.15rem;">Developers</h2>
     ${state.allDevs.length === 0 ? `<p style="color:var(--ink-muted);margin:0;">No registered developers yet.</p>` : state.allDevs.map((d) => `
       <div class="list-row">
@@ -2072,6 +2145,33 @@ function renderAdmDevs(body) {
       </div>
     `).join('')}
   </div>`;
+
+  document.getElementById('adm-invite-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('inv-email').value.trim().toLowerCase();
+    const developerId = document.getElementById('inv-devid').value.trim().replace(/^@+/, '').toLowerCase();
+    const displayName = document.getElementById('inv-name').value.trim();
+    try {
+      await withBusy('Creating invite...', email, async () => {
+        await adminCreateDeveloperInvite({ email, developerId, displayName, adminUid: state.user.uid });
+        state.allInvites = await adminListDeveloperInvites().catch(() => []);
+      });
+      showToast(`Invite created for ${email} (@${developerId}).`);
+      render();
+    } catch (err) {
+      showToast(err.message || 'Could not create invite.');
+    }
+  });
+  body.querySelectorAll('[data-del-invite]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Delete this invite?')) return;
+    try {
+      await adminDeleteDeveloperInvite(b.dataset.delInvite);
+      state.allInvites = await adminListDeveloperInvites().catch(() => []);
+      render();
+    } catch (err) {
+      showToast(err.message || 'Delete failed.');
+    }
+  }));
   body.querySelectorAll('[data-verify-dev]').forEach((b) => b.addEventListener('click', async () => {
     const d = state.allDevs.find((x) => x.uid === b.dataset.verifyDev);
     await adminUpdateDeveloperFlags(d.uid, { verified: !d.verified });
@@ -2181,19 +2281,19 @@ function renderAdmSettings(body) {
           <input class="input" id="st-wa" value="${esc(c.whatsapp || '8801949437370')}" />
         </div>
         <div class="form-group">
-          <label>Featured Package Name</label>
-          <input class="input mono" id="st-feat" value="${esc(c.featuredPkg || '')}" placeholder="com.author.app" />
-        </div>
-        <div class="form-group">
           <label>Editor's Picks (comma-separated packages)</label>
           <input class="input mono" id="st-editors" value="${esc((c.editorsPicks || []).join(', '))}" />
+          <span class="form-hint">Featured automatically displays the 3 most recently published apps.</span>
         </div>
         <div class="form-group full">
           <label>Categories (comma-separated)</label>
           <input class="input" id="st-cats" value="${esc((c.categories || ['All', 'Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games']).join(', '))}" />
         </div>
         <div class="form-group">
-          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-auto" ${c.autoApproveEnabled !== false ? 'checked' : ''} /> Auto-Approve Enabled (for clean apps)</label>
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-reg-open" ${c.registrationOpen !== false ? 'checked' : ''} /> New Developer Registration Open (uncheck for Invite-Only)</label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-auto" ${c.autoApproveEnabled === true ? 'checked' : ''} /> Auto-Approve Enabled (OFF by default)</label>
         </div>
         <div class="form-group">
           <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="st-maint" ${c.maintenanceMode ? 'checked' : ''} /> Maintenance Mode</label>
@@ -2295,9 +2395,9 @@ function renderAdmSettings(body) {
           betaLabel: document.getElementById('st-beta').checked,
           autoBroadcastEnabled: document.getElementById('st-broadcast').checked,
           whatsapp: document.getElementById('st-wa').value.trim(),
-          featuredPkg: document.getElementById('st-feat').value.trim(),
           editorsPicks: document.getElementById('st-editors').value,
           categories: document.getElementById('st-cats').value,
+          registrationOpen: document.getElementById('st-reg-open').checked,
           autoApproveEnabled: document.getElementById('st-auto').checked,
           maintenanceMode: document.getElementById('st-maint').checked,
           minDelayMin: document.getElementById('st-min').value,

@@ -9,7 +9,7 @@ import {
   getLang, setLang, getTheme, themeIconSvg, toggleThemeAnimated, verifiedBadgeHtml,
   t, catLabel, reportLabel, REPORT_REASONS,
   DEFAULT_TERMS, DEFAULT_PRIVACY,
-} from '/appstore/i18n.js?v=9';
+} from '/appstore/i18n.js?v=10';
 import {
   watchAuth, signInWithGoogle, signOutUser, formatAuthError, isAdminUser,
   getStoreConfig, getStoreAsset, listPublishedApps, getAppDoc, listAppMedia, listAppVersions,
@@ -18,7 +18,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=11';
+} from '/appstore/firebase-client.js?v=12';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -49,8 +49,8 @@ const state = {
     logo: 'assets/logo.png',
     defaultOgImage: 'assets/default-og.jpg',
     categories: ['All', 'Productivity', 'Media', 'Tools', 'Utilities', 'Education', 'Islamic', 'Games'],
-    featuredPkg: '',
     editorsPicks: [],
+    registrationOpen: true,
     maintenanceMode: false,
     termsEn: DEFAULT_TERMS.en,
     termsBn: DEFAULT_TERMS.bn,
@@ -264,6 +264,14 @@ function syncChrome() {
 
   const copyEl = document.getElementById('footer-copy');
   if (copyEl) copyEl.textContent = `© ${new Date().getFullYear()} ${state.store.accountName || L.accountName} · ${state.store.name || L.storeName}`;
+  const fTerms = document.getElementById('foot-terms');
+  if (fTerms) fTerms.textContent = L.footerTerms;
+  const fPrivacy = document.getElementById('foot-privacy');
+  if (fPrivacy) fPrivacy.textContent = L.footerPrivacy;
+  const fContact = document.getElementById('foot-contact');
+  if (fContact) fContact.textContent = L.footerContact;
+  const fReport = document.getElementById('foot-report');
+  if (fReport) fReport.textContent = L.footerReport;
 
   renderAuthSlot();
 }
@@ -358,8 +366,16 @@ function normalizeApp(raw) {
   const dl = Number(raw.downloadCount ?? raw.downloads ?? 0);
   const rc = Number(raw.ratingCount ?? 0);
   const ra = Number(raw.ratingAvg ?? 0);
-  const createdSec = raw.createdAt?.seconds || (typeof raw.createdAt === 'string' ? Math.floor(new Date(raw.createdAt).getTime() / 1000) : 0);
-  const updatedSec = raw.updatedAt?.seconds || (typeof raw.updatedAt === 'string' ? Math.floor(new Date(raw.updatedAt).getTime() / 1000) : createdSec);
+  const toSec = (v) => {
+    if (!v) return 0;
+    if (typeof v === 'number') return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v);
+    if (v?.seconds) return Number(v.seconds) || 0;
+    const ms = Date.parse(String(v));
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+  };
+  const createdSec = toSec(raw.createdAt);
+  const updatedSec = toSec(raw.updatedAt) || createdSec;
+  const publishedSec = toSec(raw.publishedAt) || createdSec || updatedSec;
   return {
     packageName: pkg,
     ownerId: raw.ownerId || '',
@@ -381,20 +397,20 @@ function normalizeApp(raw) {
     screenshotUrls: Array.isArray(raw.screenshotUrls) ? raw.screenshotUrls : (Array.isArray(raw.screenshots) ? raw.screenshots : []),
     offline: Boolean(raw.offline),
     noAds: Boolean(raw.noAds),
-    featured: Boolean(raw.featured),
     editorsPick: Boolean(raw.editorsPick),
     status: raw.status || 'published',
     downloadCount: Number.isFinite(dl) ? dl : 0,
     ratingAvg: Number.isFinite(ra) ? ra : 0,
     ratingCount: Number.isFinite(rc) ? rc : 0,
+    publishedSec: publishedSec || 0,
     createdSec: createdSec || 0,
     updatedSec: updatedSec || 0,
-    updatedDate: formatDate(raw.updatedAt || raw.createdAt),
+    updatedDate: formatDate(raw.updatedAt || raw.publishedAt || raw.createdAt),
   };
 }
 
 function appScorePopular(app) {
-  return (app.downloadCount || 0) * 1.5 + (app.ratingAvg || 0) * 8 + (app.ratingCount || 0) * 4 + (app.editorsPick ? 20 : 0) + (app.featured ? 25 : 0);
+  return (app.downloadCount || 0) * 1.5 + (app.ratingAvg || 0) * 8 + (app.ratingCount || 0) * 4 + (app.editorsPick ? 20 : 0);
 }
 
 function sortApps(list, sortKey) {
@@ -467,8 +483,8 @@ function persistCache() {
         whatsappGroupUrl: state.store.whatsappGroupUrl,
         betaLabel: state.store.betaLabel !== false,
         categories: state.store.categories,
-        featuredPkg: state.store.featuredPkg,
         editorsPicks: state.store.editorsPicks,
+        registrationOpen: state.store.registrationOpen !== false,
         maintenanceMode: state.store.maintenanceMode,
       },
       logoSrc: /^data:/i.test(state.logoSrc || '') && state.logoSrc.length > 40000 ? '/appstore/assets/logo.png' : state.logoSrc,
@@ -550,8 +566,8 @@ async function loadData() {
       workerBaseUrl: cfg.workerBaseUrl || '',
       betaLabel: cfg.betaLabel !== false,
       categories: Array.isArray(cfg.categories) && cfg.categories.length ? (cfg.categories[0] === 'All' ? cfg.categories : ['All', ...cfg.categories]) : state.store.categories,
-      featuredPkg: cfg.featuredPkg || '',
       editorsPicks: Array.isArray(cfg.editorsPicks) ? cfg.editorsPicks : [],
+      registrationOpen: cfg.registrationOpen !== false,
       maintenanceMode: Boolean(cfg.maintenanceMode),
       termsEn: cfg.termsEn || DEFAULT_TERMS.en,
       termsBn: cfg.termsBn || DEFAULT_TERMS.bn,
@@ -655,9 +671,12 @@ function renderHome() {
   filtered = [...filtered].sort((a, b) => (state.shuffleOrder.get(a.packageName) || 0) - (state.shuffleOrder.get(b.packageName) || 0));
 
   const showHeroSections = !q && state.category === 'All' && state.apps.length > 0;
-  const featuredApp = showHeroSections
-    ? (state.appsByPkg.get(state.store.featuredPkg) || state.apps.find((a) => a.featured) || state.apps[0])
-    : null;
+  // Automatic Featured: always shows the 3 most recently published apps (newest first)
+  const featuredList = showHeroSections
+    ? [...state.apps]
+        .sort((a, b) => (b.publishedSec - a.publishedSec) || (b.createdSec - a.createdSec) || (b.updatedSec - a.updatedSec))
+        .slice(0, 3)
+    : [];
   const editorsSet = new Set((state.store.editorsPicks || []).map((p) => p.toLowerCase()));
   const editorsList = showHeroSections
     ? state.apps.filter((a) => a.editorsPick || editorsSet.has(a.packageName)).slice(0, 6)
@@ -696,16 +715,30 @@ function renderHome() {
       </div>
     ` : ''}
 
-    ${featuredApp ? `
-      <section class="spotlight" data-open-pkg="${esc(featuredApp.packageName)}" tabindex="0" role="button">
-        <div>
-          <p class="spotlight-kicker">${esc(L.featured)}</p>
-          <h2>${esc(featuredApp.title)}</h2>
-          <p>${esc(featuredApp.shortDesc)}</p>
-          <div class="spotlight-meta">${esc([featuredApp.developerName, `v${featuredApp.version}`, featuredApp.size].filter(Boolean).join(' · '))}</div>
-          <span class="btn btn-light btn-sm">${esc(L.installBtn)}</span>
+    ${featuredList.length ? `
+      <section style="margin-bottom:22px;">
+        <div class="section-head">
+          <h2>${esc(L.featured)}</h2>
+          <span>${esc(L.featuredSub || '')}</span>
         </div>
-        <img class="spotlight-icon" data-app-icon="${esc(featuredApp.packageName)}" src="${esc(resolveAppIcon(featuredApp))}" alt="${esc(featuredApp.title)}" />
+        <div class="featured-grid">
+          ${featuredList.map((fa) => `
+            <article class="featured-card" data-open-pkg="${esc(fa.packageName)}" tabindex="0" role="button">
+              <div class="featured-card-top">
+                <img class="featured-card-icon" data-app-icon="${esc(fa.packageName)}" src="${esc(resolveAppIcon(fa))}" alt="${esc(fa.title)}" />
+                <div style="min-width:0;flex:1;">
+                  <p class="featured-card-kicker">${esc(L.featured)}</p>
+                  <h3>${esc(fa.title)}</h3>
+                </div>
+              </div>
+              <p class="featured-card-desc">${esc(fa.shortDesc)}</p>
+              <div class="featured-card-foot">
+                <span>${esc([fa.developerName, `v${fa.version}`, fa.size].filter(Boolean).join(' · '))}</span>
+                <span class="btn btn-light btn-sm" style="min-height:30px;padding:0 10px;font-size:0.74rem;">${esc(L.details)}</span>
+              </div>
+            </article>
+          `).join('')}
+        </div>
       </section>
     ` : ''}
 
@@ -919,7 +952,7 @@ async function renderAppDetail(pkg) {
   const icon = resolveAppIcon(app);
   const ogImg = resolveAppOg(app);
   const shots = [
-    ...media.filter((m) => m.kind === 'screenshot').map((m) => m.dataUrl),
+    ...media.filter((m) => m.kind === 'screenshot').map((m) => safeUrl(m.dataUrl)).filter(Boolean),
     ...(app.screenshotUrls || []).map(assetUrl).filter(Boolean),
   ];
 
@@ -1109,8 +1142,16 @@ async function renderAppDetail(pkg) {
       </div>`;
       const workerBase = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
       const dlUrl = workerBase ? `${workerBase}/download/${encodeURIComponent(app.packageName)}` : app.downloadUrl;
-      const sizeMbMatch = String(app.size || '').match(/([\d.]+)\s*mb/i);
-      const isLargeApk = sizeMbMatch ? Number(sizeMbMatch[1]) > 60 : false;
+      const sizeMatch = String(app.size || '').trim().match(/([\d.]+)\s*(b|kb|mb|gb)\b/i);
+      const isLargeApk = (() => {
+        if (!sizeMatch) return true; // Default to native browser download if size is missing/unknown
+        const num = Number(sizeMatch[1]);
+        const unit = sizeMatch[2].toLowerCase();
+        if (!Number.isFinite(num) || num <= 0) return true;
+        if (unit === 'gb') return true;
+        if (unit === 'mb') return num > 60;
+        return false;
+      })();
       const res = await downloadApkWithTracking({
         url: dlUrl,
         filename: `${app.packageName}-v${app.version}.apk`,
@@ -1133,7 +1174,6 @@ async function renderAppDetail(pkg) {
             : `Download failed: ${esc(res.error || 'Please try again.')}`
         }</div>`;
       } else if (res.mode === 'native') {
-        markSavedAppUpdated(app.packageName, app.version);
         slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${
           state.lang === 'bn'
             ? `ডাউনলোড ব্রাউজারে শুরু হয়েছে (${esc(app.size || 'বড় APK')}) — নোটিফিকেশন বারে অগ্রগতি দেখুন।`

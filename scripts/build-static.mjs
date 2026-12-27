@@ -150,7 +150,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/appstore/styles.css?v=11" />
+  <link rel="stylesheet" href="/appstore/styles.css?v=12" />
   ${jsonLdScript}
 </head>
 <body>
@@ -185,6 +185,12 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <footer class="footer">
     <div class="container footer-inner">
       <span id="footer-copy">© ${new Date().getFullYear()} ${esc(store.accountName || 'MiniAppStoreBD')} · ${esc(store.name)}</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a class="footer-nav-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="foot-terms">Terms</a>
+        <a class="footer-nav-link" href="/appstore/publish/" data-nav="/appstore/publish/" id="foot-privacy">Privacy</a>
+        <a class="footer-nav-link" href="/appstore/settings/" data-nav="/appstore/settings/" id="foot-contact">Contact</a>
+        <a class="footer-nav-link" href="/appstore/settings/" data-nav="/appstore/settings/" id="foot-report">Report</a>
+      </nav>
     </div>
   </footer>
   <nav class="bottom-nav" aria-label="Mobile navigation">
@@ -205,7 +211,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js?v=14"></script>
+  <script type="module" src="/appstore/app.js?v=15"></script>
 </body>
 </html>
 `;
@@ -227,7 +233,7 @@ function injectHomeJsonLd(indexHtml, store, siteUrl, logoUrl, defaultOg) {
       name: `${store.name} — ${store.accountName || 'MiniAppStoreBD'}`,
       url: `${siteUrl}/`,
       image: defaultOg,
-      description: store.description?.en || 'Download verified Android APK apps directly with no login required.',
+      description: store.description?.en || 'Download reviewed Android APK apps directly with no login required.',
       potentialAction: {
         '@type': 'SearchAction',
         target: `${siteUrl}/?q={search_term_string}`,
@@ -237,6 +243,26 @@ function injectHomeJsonLd(indexHtml, store, siteUrl, logoUrl, defaultOg) {
   ];
   const tag = `  <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>\n</head>`;
   return indexHtml.includes('application/ld+json') ? indexHtml : indexHtml.replace('</head>', tag);
+}
+
+function buildHomePrerenderHtml(published, store) {
+  const headline = store.name || 'App Store';
+  const sub = store.description?.en || 'Download reviewed Android APK apps directly with no account required.';
+  if (!published.length) {
+    return `<section class="store-hero"><h1>${esc(headline)}</h1><p>${esc(sub)}</p></section>`;
+  }
+  const items = published.slice(0, 30).map((app) => {
+    const href = `/appstore/apk/${encodeURIComponent(app.packageName)}/`;
+    const desc = String(app.shortDesc || app.fullDesc || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    return `<article class="app-card">
+      <h2 class="app-card-title"><a href="${esc(href)}">${esc(app.title)}</a></h2>
+      <p class="app-card-dev">${esc(app.developerName || store.accountName || 'MiniAppStoreBD')} · v${esc(app.version || '1.0.0')}</p>
+      ${desc ? `<p class="app-card-desc">${esc(desc)}</p>` : ''}
+      <div class="app-card-meta"><span>${esc(app.size || app.category || 'APK')}</span><a class="app-card-cta" href="${esc(href)}">Details</a></div>
+    </article>`;
+  }).join('\n');
+  return `<section class="store-hero"><h1>${esc(headline)}</h1><p>${esc(sub)}</p></section>
+    <section><div class="app-grid">${items}</div></section>`;
 }
 
 function buildSitemap(published, devs, siteUrl) {
@@ -305,9 +331,14 @@ function main() {
   const rawIndexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
     .replace(/(property="og:image(?::secure_url)?"\s+content=")[^"]+(")/g, `$1${esc(defaultOg)}$2`)
     .replace(/(name="twitter:image"\s+content=")[^"]+(")/g, `$1${esc(defaultOg)}$2`);
-  const indexHtml = injectHomeJsonLd(rawIndexHtml, store, siteUrl, logoUrl, defaultOg);
-  fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml, 'utf8');
-  fs.writeFileSync(path.join(DIST, '404.html'), indexHtml, 'utf8');
+  const homeHtmlWithLd = injectHomeJsonLd(rawIndexHtml, store, siteUrl, logoUrl, defaultOg);
+  const homePrerender = buildHomePrerenderHtml(published, store);
+  const homeIndexHtml = homeHtmlWithLd.replace(
+    /<div class="container" id="app-root">[\s\S]*?<\/div>\s*<\/main>/,
+    `<div class="container" id="app-root">${homePrerender}</div>\n  </main>`
+  );
+  fs.writeFileSync(path.join(DIST, 'index.html'), homeIndexHtml, 'utf8');
+  fs.writeFileSync(path.join(DIST, '404.html'), homeHtmlWithLd, 'utf8');
 
   const skelHtml = `<div class="skel-hero"><div class="skel skel-title"></div><div class="skel skel-sub"></div></div><div class="app-grid"><div class="skel-card"><div class="skel skel-icon"></div><div class="skel-lines"><div class="skel skel-line"></div><div class="skel skel-line short"></div></div></div></div>`;
 
@@ -341,12 +372,14 @@ function main() {
     const pageUrl = `${siteUrl}/apk/${encodeURIComponent(app.packageName)}/`;
     const ogImg = resolveAppOgImage(app, siteUrl, workerBase, defaultOg);
     const title = `${app.title} APK v${app.version || '1.0.0'} — ${store.name}`;
-    const desc = String(app.shortDesc || app.fullDesc || `Download ${app.title} verified Android APK on App Store.`).replace(/\s+/g, ' ').trim().slice(0, 180);
+    const desc = String(app.shortDesc || app.fullDesc || `Download ${app.title} reviewed Android APK on App Store.`).replace(/\s+/g, ' ').trim().slice(0, 180);
     const devId = String(app.developerId || '').toLowerCase();
     const devUrl = devId && DEV_ID_REGEX.test(devId) ? `${siteUrl}/dev/${encodeURIComponent(devId)}/` : `${siteUrl}/`;
+    const fallbackUrl = app.downloadUrl || app.apkUrl || '';
     const downloadUrl = workerBase
       ? `${workerBase}/download/${encodeURIComponent(app.packageName)}`
-      : (isSafeHttpsUrl(app.apkUrl) ? app.apkUrl : pageUrl);
+      : (isSafeHttpsUrl(fallbackUrl) ? fallbackUrl : pageUrl);
+    const fileSize = app.size || app.sizeLabel || '';
     const ratingCount = Number(app.ratingCount || 0);
     const ratingAvg = Number(app.ratingAvg || 0);
 
@@ -361,7 +394,7 @@ function main() {
       downloadUrl,
       image: ogImg,
       description: desc,
-      ...(app.sizeLabel ? { fileSize: String(app.sizeLabel) } : {}),
+      ...(fileSize ? { fileSize: String(fileSize) } : {}),
       ...(ratingCount > 0 && ratingAvg > 0
         ? {
             aggregateRating: {

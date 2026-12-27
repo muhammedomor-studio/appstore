@@ -17,6 +17,29 @@ const ROOT = path.resolve(__dirname, '..');
 const REPO = process.env.GITHUB_REPOSITORY || 'muhammedomor-studio/appstore';
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
 const MAX_APK_BYTES = 100 * 1024 * 1024;
+const DEFAULT_BLOCKED_KEYWORDS = [
+  'gambling', 'betting', 'casino', '1xbet', 'melbet', 'mostbet', 'teen patti',
+  'poker', 'slot machine', 'porn', 'xxx', 'hentai', 'nsfw', 'sex chat', 'adult video', '18+',
+  'জুয়া', 'বেটিং', 'ক্যাসিনো', 'পর্ন', 'অ্যাডাল্ট',
+];
+
+function detectBlockedKeyword(fields, blockedKeywords = DEFAULT_BLOCKED_KEYWORDS) {
+  const haystack = fields.map((f) => String(f || '').toLowerCase()).join(' ');
+  const list = Array.isArray(blockedKeywords) && blockedKeywords.length ? blockedKeywords : DEFAULT_BLOCKED_KEYWORDS;
+  for (const raw of list) {
+    const kw = String(raw || '').trim().toLowerCase();
+    if (kw.length >= 2 && haystack.includes(kw)) return kw;
+  }
+  return null;
+}
+
+function toIsoDate(val, fallback = '') {
+  if (!val) return fallback;
+  if (typeof val?.toDate === 'function') return val.toDate().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' && Number.isFinite(val)) return new Date(val).toISOString();
+  return fallback;
+}
 
 function isSafeExternalHttpsUrl(raw) {
   try {
@@ -107,8 +130,29 @@ async function mirrorApkToRelease({ pkg, version, sourceUrl, title }) {
   return { downloadUrl, releaseTag: tag, releaseId: rel.id, size };
 }
 
-async function publishDraftRelease(releaseId, releaseTag) {
+async function verifyReleaseForSub(db, releaseId, releaseTag, pkg, ownerId = '') {
+  if (releaseId > 0) {
+    const snap = await db.doc(`upload_releases/${releaseId}`).get().catch(() => null);
+    if (snap?.exists) {
+      const rec = snap.data();
+      if (pkg && rec.packageName && rec.packageName !== pkg) return false;
+      if (ownerId && rec.ownerId && rec.ownerId !== ownerId) return false;
+      return true;
+    }
+  }
+  if (releaseTag && pkg) {
+    return String(releaseTag).toLowerCase().startsWith(`${pkg}-`);
+  }
+  return false;
+}
+
+async function publishDraftRelease(db, releaseId, releaseTag, pkg, ownerId = '') {
   if (!GH_TOKEN) return;
+  const allowed = await verifyReleaseForSub(db, releaseId, releaseTag, pkg, ownerId);
+  if (!allowed) {
+    console.log(`Skipped publishing unverified release ${releaseTag || releaseId} for ${pkg}.`);
+    return;
+  }
   let id = releaseId || null;
   if (!id && releaseTag) {
     const list = await ghApi('/releases?per_page=100');
@@ -117,11 +161,19 @@ async function publishDraftRelease(releaseId, releaseTag) {
   }
   if (!id) return;
   await ghApi(`/releases/${id}`, 'PATCH', { draft: false, prerelease: false });
+  if (releaseId > 0) {
+    await db.doc(`upload_releases/${releaseId}`).update({ draft: false }).catch(() => {});
+  }
   console.log(`Published release ${releaseTag || id}.`);
 }
 
-async function deleteReleaseAndTag(releaseId, releaseTag) {
+async function deleteReleaseAndTag(db, releaseId, releaseTag, pkg = '', ownerId = '') {
   if (!GH_TOKEN) return false;
+  const allowed = await verifyReleaseForSub(db, releaseId, releaseTag, pkg, ownerId);
+  if (!allowed) {
+    console.log(`Skipped deleting unverified release ${releaseTag || releaseId} for ${pkg}.`);
+    return false;
+  }
   let id = releaseId || null;
   if (!id && releaseTag) {
     const list = await ghApi('/releases?per_page=100');
@@ -132,6 +184,7 @@ async function deleteReleaseAndTag(releaseId, releaseTag) {
   if (id) {
     const delRel = await ghApi(`/releases/${id}`, 'DELETE');
     if (delRel?.ok || delRel?.status === 404) removed = true;
+    await db.doc(`upload_releases/${id}`).delete().catch(() => {});
   }
   if (releaseTag) {
     await ghApi(`/git/refs/tags/${encodeURIComponent(releaseTag)}`, 'DELETE');
@@ -172,25 +225,56 @@ async function main() {
   const now = Date.now();
   const cfgSnap = await db.doc('store_config/main').get();
   const storeCfg = cfgSnap.exists ? cfgSnap.data() : {};
-  const autoApprove = storeCfg.autoApproveEnabled !== false;
+  const autoApprove = storeCfg.autoApproveEnabled === true;
+  const minDelayMs = Math.max(1, Number(storeCfg.minDelayMin || 5)) * 60 * 1000;
+  const blockedKeywords = Array.isArray(storeCfg.blockedKeywords) && storeCfg.blockedKeywords.length
+    ? storeCfg.blockedKeywords
+    : DEFAULT_BLOCKED_KEYWORDS;
 
-  // 1) Auto-approve clean pending submissions past publishAfterMs (5-7 min) & mirror APK to GitHub Releases
+  // 1) Auto-approve clean pending submissions ONLY when explicitly enabled by Admin
   let approvedCount = 0;
   if (autoApprove) {
     const subsSnap = await db.collection('submissions').where('status', '==', 'pending').get();
     for (const docSnap of subsSnap.docs) {
       const sub = docSnap.data();
-      if (!sub.publishAfterMs || sub.publishAfterMs > now) continue;
+      const createdMs = sub.createdAt?.toMillis ? sub.createdAt.toMillis() : Date.parse(String(sub.createdAt || ''));
+      if (!Number.isFinite(createdMs) || createdMs <= 0 || (now - createdMs) < minDelayMs) continue;
       const pkg = String(sub.packageName || '').toLowerCase();
       if (!pkg) continue;
 
       const bannedSnap = await db.doc(`banned_packages/${pkg}`).get();
       if (bannedSnap.exists) {
-        if (sub.releaseId || sub.releaseTag) await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
+        if (sub.releaseId || sub.releaseTag) await deleteReleaseAndTag(db, sub.releaseId, sub.releaseTag, pkg, sub.ownerId || '');
         await docSnap.ref.update({
           status: 'rejected',
           releaseDeleted: true,
           adminNote: 'Package is banned',
+          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+
+      // Server-side keyword re-check (never trust client status/flaggedReason)
+      const matchedKw = detectBlockedKeyword([pkg, sub.title, sub.shortDesc, sub.fullDesc, sub.changelog, sub.category], blockedKeywords);
+      if (matchedKw) {
+        await docSnap.ref.update({
+          status: 'flagged',
+          flaggedReason: `Auto-flagged keyword: "${matchedKw}"`,
+          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+
+      // P0: Prevent app takeover — refuse update if existing ownerId differs!
+      const existingSnap = await db.doc(`apps/${pkg}`).get();
+      const existing = existingSnap.exists ? existingSnap.data() : null;
+      if (existing && existing.ownerId && sub.ownerId && existing.ownerId !== sub.ownerId) {
+        if (sub.releaseId || sub.releaseTag) await deleteReleaseAndTag(db, sub.releaseId, sub.releaseTag, pkg, sub.ownerId || '');
+        await docSnap.ref.update({
+          status: 'rejected',
+          releaseDeleted: true,
+          flaggedReason: 'Ownership mismatch: package belongs to another developer',
+          adminNote: 'Rejected: package ownership mismatch',
           updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
         });
         continue;
@@ -202,7 +286,7 @@ async function main() {
       let size = sub.size || '';
 
       if (releaseId || releaseTag) {
-        await publishDraftRelease(releaseId, releaseTag);
+        await publishDraftRelease(db, releaseId, releaseTag, pkg, sub.ownerId || '');
       } else if (downloadUrl) {
         const mirrored = await mirrorApkToRelease({ pkg, version: sub.version, sourceUrl: downloadUrl, title: sub.title }).catch(() => null);
         if (mirrored) {
@@ -227,8 +311,7 @@ async function main() {
         });
       }
 
-      const existingSnap = await db.doc(`apps/${pkg}`).get();
-      const existing = existingSnap.exists ? existingSnap.data() : {};
+      const baseExisting = existing || {};
       await db.doc(`apps/${pkg}`).set({
         packageName: pkg,
         ownerId: sub.ownerId || '',
@@ -238,7 +321,7 @@ async function main() {
         shortDesc: sub.shortDesc,
         fullDesc: sub.fullDesc || '',
         category: sub.category || 'Utilities',
-        tags: existing.tags || [],
+        tags: baseExisting.tags || [],
         version: sub.version,
         minAndroid: sub.minAndroid || 'Android 7.0+',
         size,
@@ -247,18 +330,18 @@ async function main() {
         releaseTag,
         releaseId,
         changelog: sub.changelog || '',
-        iconUrl: sub.iconUrl || existing.iconUrl || '',
-        ogImageUrl: sub.ogImageUrl || existing.ogImageUrl || '',
-        screenshotUrls: Array.isArray(sub.screenshotUrls) ? sub.screenshotUrls : (existing.screenshotUrls || []),
+        iconUrl: sub.iconUrl || baseExisting.iconUrl || '',
+        ogImageUrl: sub.ogImageUrl || baseExisting.ogImageUrl || '',
+        screenshotUrls: Array.isArray(sub.screenshotUrls) ? sub.screenshotUrls : (baseExisting.screenshotUrls || []),
         offline: Boolean(sub.offline),
         noAds: Boolean(sub.noAds),
-        featured: Boolean(existing.featured),
-        editorsPick: Boolean(existing.editorsPick),
+        editorsPick: Boolean(baseExisting.editorsPick),
         status: 'published',
-        downloadCount: existing.downloadCount || 0,
-        ratingAvg: existing.ratingAvg || 0,
-        ratingCount: existing.ratingCount || 0,
-        createdAt: existing.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        downloadCount: baseExisting.downloadCount || 0,
+        ratingAvg: baseExisting.ratingAvg || 0,
+        ratingCount: baseExisting.ratingCount || 0,
+        publishedAt: baseExisting.publishedAt || baseExisting.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        createdAt: baseExisting.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
         updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
       });
 
@@ -280,7 +363,7 @@ async function main() {
     const sub = docSnap.data();
     const pkg = String(sub.packageName || '').toLowerCase();
     if (sub.releaseId || sub.releaseTag) {
-      await publishDraftRelease(sub.releaseId, sub.releaseTag);
+      await publishDraftRelease(db, sub.releaseId, sub.releaseTag, pkg, sub.ownerId || '');
     } else if (sub.downloadUrl && pkg) {
       const mirrored = await mirrorApkToRelease({ pkg, version: sub.version, sourceUrl: sub.downloadUrl, title: sub.title }).catch(() => null);
       if (mirrored) {
@@ -308,7 +391,7 @@ async function main() {
     const sub = docSnap.data();
     if (sub.releaseDeleted) continue;
     if (!sub.releaseId && !sub.releaseTag) continue;
-    const removed = await deleteReleaseAndTag(sub.releaseId, sub.releaseTag);
+    const removed = await deleteReleaseAndTag(db, sub.releaseId, sub.releaseTag, String(sub.packageName || '').toLowerCase(), sub.ownerId || '');
     if (removed) {
       await docSnap.ref.update({
         releaseDeleted: true,
@@ -318,7 +401,7 @@ async function main() {
     }
   }
 
-  // 4) Export published apps & accurate download counts to static data/apps.json
+  // 4) Export published apps using the canonical public schema (matches sync-live-seo.mjs)
   const appsSnap = await db.collection('apps').where('status', '==', 'published').get();
   const apps = [];
   for (const d of appsSnap.docs) {
@@ -328,53 +411,67 @@ async function main() {
       const cntSnap = await db.collection('download_events').where('packageName', '==', d.id).count().get();
       dlCount = Math.max(dlCount, cntSnap.data().count || 0);
     } catch {}
+    const updatedAt = toIsoDate(data.updatedAt, new Date().toISOString());
+    const publishedAt = toIsoDate(data.publishedAt, toIsoDate(data.createdAt, updatedAt));
     apps.push({
       packageName: d.id,
-      ownerId: data.ownerId || '',
-      developerId: data.developerId || '',
-      developerName: data.developerName || 'MiniAppStoreBD',
-      title: data.title,
-      shortDesc: data.shortDesc,
-      fullDesc: data.fullDesc || '',
-      category: data.category || 'Utilities',
-      tags: data.tags || [],
-      version: data.version,
-      minAndroid: data.minAndroid || 'Android 7.0+',
-      size: data.size || '',
-      sha256: data.sha256 || '',
-      downloadUrl: data.downloadUrl || '',
-      changelog: data.changelog || '',
-      iconUrl: data.iconUrl || '',
-      ogImageUrl: data.ogImageUrl || '',
-      screenshotUrls: data.screenshotUrls || [],
+      developerId: String(data.developerId || '').toLowerCase(),
+      developerName: String(data.developerName || 'MiniAppStoreBD'),
+      title: String(data.title || ''),
+      shortDesc: String(data.shortDesc || ''),
+      fullDesc: String(data.fullDesc || '').slice(0, 1200),
+      category: String(data.category || 'Utilities'),
+      tags: Array.isArray(data.tags) ? data.tags : [],
+      version: String(data.version || '1.0.0'),
+      minAndroid: String(data.minAndroid || 'Android 7.0+'),
+      size: String(data.size || ''),
+      sha256: String(data.sha256 || ''),
+      downloadUrl: /^https?:\/\//i.test(String(data.downloadUrl || '')) ? String(data.downloadUrl) : '',
+      changelog: String(data.changelog || ''),
+      iconUrl: /^https?:\/\//i.test(String(data.iconUrl || '')) ? String(data.iconUrl) : '',
+      ogImageUrl: /^https?:\/\//i.test(String(data.ogImageUrl || '')) ? String(data.ogImageUrl) : '',
+      screenshotUrls: Array.isArray(data.screenshotUrls) ? data.screenshotUrls.filter((u) => /^https?:\/\//i.test(String(u || ''))) : [],
       offline: Boolean(data.offline),
       noAds: Boolean(data.noAds),
-      featured: Boolean(data.featured),
       editorsPick: Boolean(data.editorsPick),
       status: 'published',
+      hasOgImage: Boolean(data.hasOgImage !== false),
       downloadCount: dlCount,
       ratingAvg: Number(data.ratingAvg || 0),
       ratingCount: Number(data.ratingCount || 0),
-      updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
+      publishedAt,
+      updatedAt,
     });
   }
 
-  // 5) Export public developer profiles to static data/developers.json
+  // 5) Export STRICTLY public developer profiles (NO email, NO WhatsApp, NO private fields)
   const devsSnap = await db.collection('developers').get();
   const developers = devsSnap.docs
     .map((d) => d.data())
     .filter((d) => d && !d.banned && d.developerId)
-    .map((d) => ({
-      uid: d.uid,
-      developerId: d.developerId,
-      displayName: d.displayName,
-      bio: d.bio || '',
-      website: d.website || '',
-      photoUrl: d.photoUrl || '',
-      avatarDataUrl: d.avatarDataUrl || '',
-      socialLinks: d.socialLinks || {},
-      verified: Boolean(d.verified),
-    }));
+    .map((d) => {
+      const links = (d.socialLinks && typeof d.socialLinks === 'object') ? d.socialLinks : {};
+      return {
+        developerId: String(d.developerId || '').trim().toLowerCase(),
+        displayName: String(d.displayName || d.developerId || '').trim(),
+        bio: String(d.bio || '').slice(0, 260),
+        website: /^https?:\/\//i.test(String(d.website || '')) ? String(d.website) : '',
+        photoUrl: /^https?:\/\//i.test(String(d.photoUrl || '')) ? String(d.photoUrl) : '',
+        hasAvatar: Boolean(d.avatarDataUrl || /^https:\/\//i.test(String(d.photoUrl || ''))),
+        hasCover: Boolean(d.coverDataUrl),
+        socialLinks: {
+          github: String(links.github || ''),
+          youtube: String(links.youtube || ''),
+          facebook: String(links.facebook || ''),
+          x: String(links.x || ''),
+          telegram: String(links.telegram || ''),
+          instagram: String(links.instagram || ''),
+          linkedin: String(links.linkedin || ''),
+        },
+        verified: Boolean(d.verified),
+        updatedAt: toIsoDate(d.updatedAt, ''),
+      };
+    });
 
   fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
   fs.writeFileSync(path.join(ROOT, 'data', 'apps.json'), JSON.stringify(apps, null, 2) + '\n', 'utf8');

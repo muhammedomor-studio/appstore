@@ -141,24 +141,41 @@ async function main() {
     const rawApps = await fetchPublishedApps();
     const published = rawApps
       .filter((a) => String(a.status || '').toLowerCase() === 'published')
-      .map((a) => ({
-        packageName: String(a.packageName || a.id || '').trim().toLowerCase(),
-        title: String(a.title || ''),
-        shortDesc: String(a.shortDesc || ''),
-        fullDesc: String(a.fullDesc || '').slice(0, 500),
-        category: String(a.category || 'Utilities'),
-        version: String(a.version || '1.0.0'),
-        sizeLabel: String(a.sizeLabel || ''),
-        apkUrl: /^https?:\/\//i.test(String(a.apkUrl || '')) ? String(a.apkUrl) : '',
-        developerId: String(a.developerId || '').toLowerCase(),
-        developerName: String(a.developerName || ''),
-        downloadCount: Number(a.downloadCount || 0),
-        ratingAvg: Number(a.ratingAvg || 0),
-        ratingCount: Number(a.ratingCount || 0),
-        status: 'published',
-        hasOgImage: Boolean(a.hasOgImage !== false),
-        updatedAt: typeof a.updatedAt === 'string' ? a.updatedAt : new Date().toISOString(),
-      }))
+      .map((a) => {
+        const updatedAt = typeof a.updatedAt === 'string' ? a.updatedAt : new Date().toISOString();
+        const publishedAt = typeof a.publishedAt === 'string'
+          ? a.publishedAt
+          : (typeof a.createdAt === 'string' ? a.createdAt : updatedAt);
+        return {
+          packageName: String(a.packageName || a.id || '').trim().toLowerCase(),
+          developerId: String(a.developerId || '').toLowerCase(),
+          developerName: String(a.developerName || 'MiniAppStoreBD'),
+          title: String(a.title || ''),
+          shortDesc: String(a.shortDesc || ''),
+          fullDesc: String(a.fullDesc || '').slice(0, 1200),
+          category: String(a.category || 'Utilities'),
+          tags: Array.isArray(a.tags) ? a.tags : [],
+          version: String(a.version || '1.0.0'),
+          minAndroid: String(a.minAndroid || 'Android 7.0+'),
+          size: String(a.size || a.sizeLabel || ''),
+          sha256: String(a.sha256 || ''),
+          downloadUrl: /^https?:\/\//i.test(String(a.downloadUrl || a.apkUrl || '')) ? String(a.downloadUrl || a.apkUrl) : '',
+          changelog: String(a.changelog || ''),
+          iconUrl: /^https?:\/\//i.test(String(a.iconUrl || '')) ? String(a.iconUrl) : '',
+          ogImageUrl: /^https?:\/\//i.test(String(a.ogImageUrl || '')) ? String(a.ogImageUrl) : '',
+          screenshotUrls: Array.isArray(a.screenshotUrls) ? a.screenshotUrls.filter((u) => /^https?:\/\//i.test(String(u || ''))) : [],
+          offline: Boolean(a.offline),
+          noAds: Boolean(a.noAds),
+          editorsPick: Boolean(a.editorsPick),
+          status: 'published',
+          hasOgImage: Boolean(a.hasOgImage !== false),
+          downloadCount: Number(a.downloadCount || 0),
+          ratingAvg: Number(a.ratingAvg || 0),
+          ratingCount: Number(a.ratingCount || 0),
+          publishedAt,
+          updatedAt,
+        };
+      })
       .filter((a) => PKG_REGEX.test(a.packageName) && a.title);
 
     fs.writeFileSync(appsPath, JSON.stringify(published, null, 2) + '\n', 'utf8');
@@ -170,26 +187,29 @@ async function main() {
   try {
     const rawDevs = await fetchCollection('developers');
     const devs = rawDevs
+      .filter((d) => d && !d.banned)
       .map((d) => {
         const links = (d.socialLinks && typeof d.socialLinks === 'object') ? d.socialLinks : ((d.links && typeof d.links === 'object') ? d.links : {});
-        const hasAvatar = Boolean(d.avatarDataUrl || (typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl)));
-        const hasCover = Boolean(d.coverDataUrl);
+        const photoUrl = typeof d.photoUrl === 'string' && /^https?:\/\//i.test(d.photoUrl) ? d.photoUrl : '';
         return {
           developerId: String(d.developerId || '').trim().toLowerCase(),
           displayName: String(d.displayName || d.developerId || '').trim(),
           bio: String(d.bio || '').slice(0, 260),
-          hasAvatar,
-          hasCover,
+          website: /^https?:\/\//i.test(String(d.website || links.website || '')) ? String(d.website || links.website) : '',
+          photoUrl,
+          hasAvatar: Boolean(d.avatarDataUrl || /^https:\/\//i.test(photoUrl)),
+          hasCover: Boolean(d.coverDataUrl),
+          socialLinks: {
+            github: String(links.github || ''),
+            youtube: String(links.youtube || ''),
+            facebook: String(links.facebook || ''),
+            x: String(links.x || ''),
+            telegram: String(links.telegram || ''),
+            instagram: String(links.instagram || ''),
+            linkedin: String(links.linkedin || ''),
+          },
+          verified: Boolean(d.verified),
           updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : '',
-          photoUrl: typeof d.photoUrl === 'string' && /^https:\/\//i.test(d.photoUrl) ? d.photoUrl : '',
-          website: String(d.website || links.website || ''),
-          github: String(links.github || ''),
-          youtube: String(links.youtube || ''),
-          facebook: String(links.facebook || ''),
-          x: String(links.x || ''),
-          telegram: String(links.telegram || ''),
-          instagram: String(links.instagram || ''),
-          linkedin: String(links.linkedin || ''),
         };
       })
       .filter((d) => DEV_ID_REGEX.test(d.developerId));
