@@ -326,3 +326,56 @@ test('enforces review rating bounds and download event schema', async (t) => {
     })
   );
 });
+
+test('allows owner to hide/unhide/delete own non-banned app, blocks others and banned apps', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('apps/com.alice.live').set({
+      packageName: 'com.alice.live',
+      ownerId: 'uid_alice',
+      developerId: 'alice',
+      developerName: 'Alice',
+      title: 'Alice Live',
+      shortDesc: 'Live app owned by Alice',
+      category: 'Tools',
+      version: '1.0.0',
+      status: 'published',
+      downloadCount: 5,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.doc('apps/com.alice.banned').set({
+      packageName: 'com.alice.banned',
+      ownerId: 'uid_alice',
+      developerId: 'alice',
+      developerName: 'Alice',
+      title: 'Alice Banned',
+      shortDesc: 'Banned app owned by Alice',
+      category: 'Tools',
+      version: '1.0.0',
+      status: 'banned',
+      downloadCount: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext('uid_alice', { email: 'alice@example.com', email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext('uid_bob', { email: 'bob@example.com', email_verified: true }).firestore();
+
+  // Owner can hide & unhide non-banned app (status + updatedAt only)
+  await assertSucceeds(aliceDb.doc('apps/com.alice.live').update({ status: 'hidden', updatedAt: new Date() }));
+  await assertSucceeds(aliceDb.doc('apps/com.alice.live').update({ status: 'published', updatedAt: new Date() }));
+  // Owner cannot tamper with other fields
+  await assertFails(aliceDb.doc('apps/com.alice.live').update({ status: 'hidden', downloadCount: 999, updatedAt: new Date() }));
+  // Owner cannot unhide or delete banned app
+  await assertFails(aliceDb.doc('apps/com.alice.banned').update({ status: 'published', updatedAt: new Date() }));
+  await assertFails(aliceDb.doc('apps/com.alice.banned').delete());
+  // Non-owner cannot hide or delete Alice app
+  await assertFails(bobDb.doc('apps/com.alice.live').update({ status: 'hidden', updatedAt: new Date() }));
+  await assertFails(bobDb.doc('apps/com.alice.live').delete());
+  // Owner can delete own non-banned app
+  await assertSucceeds(aliceDb.doc('apps/com.alice.live').delete());
+});
+

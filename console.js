@@ -14,7 +14,7 @@ import {
   compressImageToDataUrl, compressCover1200x630, computeSha256,
   uploadApkToWorker, notifyWorker, createTelegramLinkCode, fetchDevAnalytics,
   getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
-  listAllAppsAdmin, listPublishedApps, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
+  listAllAppsAdmin, listPublishedApps, listMyApps, setMyAppVisibility, deleteMyApp, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
   listBannedPackages, banPackage, unbanPackage,
   getDeveloperProfile, getDeveloperPrivate, saveDeveloperProfile, listAllDevelopers, adminUpdateDeveloperFlags,
   getMyDeveloperInvite, adminListDeveloperInvites, adminCreateDeveloperInvite, adminDeleteDeveloperInvite, checkHandleAvailable,
@@ -23,7 +23,7 @@ import {
   listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=12';
+} from '/appstore/firebase-client.js?v=13';
 
 const BASE = '/appstore';
 
@@ -526,8 +526,7 @@ async function loadWorkspace() {
     ? await getMyDeveloperInvite(state.user.email).catch(() => null)
     : null;
   try {
-    const pubApps = await listPublishedApps();
-    state.myApps = pubApps.filter((a) => a.ownerId === state.user.uid);
+    state.myApps = await listMyApps(state.user.uid);
   } catch { state.myApps = []; }
   if (state.storeConfig?.workerBaseUrl) {
     fetchDevAnalytics(state.storeConfig.workerBaseUrl).then((ds) => {
@@ -616,8 +615,9 @@ function render() {
 // ============================================================
 function renderDeveloperConsole(root) {
   const bn = state.lang === 'bn';
+  const myCount = Math.max(state.myApps.length, 0) + Math.max(state.mySubs.filter((s) => s.status !== 'approved').length, 0);
   const tabs = [
-    { key: 'my', label: bn ? `সাবমিশন (${state.mySubs.length})` : `My Apps (${state.mySubs.length})` },
+    { key: 'my', label: bn ? `আমার অ্যাপ (${myCount})` : `My Apps (${myCount})` },
     { key: 'submit', label: bn ? 'অ্যাপ সাবমিট' : 'Submit App' },
     { key: 'profile', label: bn ? 'প্রোফাইল ও বট' : 'Profile & Bot' },
     { key: 'feedback', label: bn ? 'ফিডব্যাক' : 'Feedback' },
@@ -643,7 +643,7 @@ function renderDeveloperConsole(root) {
 }
 
 function renderDevAnalyticsBlock(bn) {
-  const pubApps = state.myApps || [];
+  const pubApps = (state.myApps || []).filter((a) => a.status === 'published');
   const totalDl = state.devStats?.totalDownloads ?? pubApps.reduce((s, a) => s + Number(a.downloadCount || 0), 0);
   const rated = pubApps.filter((a) => Number(a.ratingCount || 0) > 0);
   const avgRating = state.devStats?.avgRating ?? (rated.length ? (rated.reduce((s, a) => s + Number(a.ratingAvg || 0), 0) / rated.length) : 0);
@@ -699,11 +699,168 @@ function renderDevAnalyticsBlock(bn) {
   </div>`;
 }
 
+let activeDeleteCountdownTimer = null;
+let activeDeleteCountdownEsc = null;
+
+function clearDeleteCountdownModal() {
+  if (activeDeleteCountdownTimer) {
+    clearInterval(activeDeleteCountdownTimer);
+    activeDeleteCountdownTimer = null;
+  }
+  if (activeDeleteCountdownEsc) {
+    document.removeEventListener('keydown', activeDeleteCountdownEsc);
+    activeDeleteCountdownEsc = null;
+  }
+  document.getElementById('delete-app-countdown-modal')?.remove();
+}
+
+function openDeleteAppCountdownModal(app) {
+  clearDeleteCountdownModal();
+  const bn = state.lang === 'bn';
+  const pkg = String(app?.packageName || '').toLowerCase();
+  const title = String(app?.title || pkg);
+  const TOTAL_SEC = 30;
+  let remaining = TOTAL_SEC;
+  let deleting = false;
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'delete-app-countdown-modal';
+  backdrop.className = 'modal-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-labelledby', 'del-cd-title');
+  backdrop.innerHTML = `
+    <div class="modal-box delete-countdown-box">
+      <h3 id="del-cd-title" style="color:var(--danger);">${bn ? 'অ্যাপটি স্থায়ীভাবে ডিলিট করবেন?' : 'Permanently delete this app?'}</h3>
+      <div class="notice notice-error" style="margin:10px 0 14px;font-weight:500;">
+        ${bn
+          ? `সতর্কবার্তা: নিচের কাউন্টডাউন শেষ হলে <strong>${esc(title)}</strong> (<span class="mono">${esc(pkg)}</span>) অ্যাপটি স্থায়ীভাবে মুছে ফেলা হবে। ডিলিট হয়ে গেলে এটি আর কখনোই ফিরিয়ে আনা যাবে না!`
+          : `Warning: When the countdown ends, <strong>${esc(title)}</strong> (<span class="mono">${esc(pkg)}</span>) will be permanently deleted. This action cannot be undone and it cannot be restored!`}
+      </div>
+      <div class="delete-countdown-display">
+        <div class="delete-countdown-num" id="del-cd-num">${remaining}</div>
+        <div style="font-size:0.86rem;color:var(--ink-muted);" id="del-cd-label">
+          ${bn ? `${remaining} সেকেন্ড পরে অটোমেটিক ডিলিট হবে...` : `Deleting automatically in ${remaining}s...`}
+        </div>
+        <div class="delete-countdown-track" aria-hidden="true">
+          <div class="delete-countdown-fill" id="del-cd-fill" style="width:100%;"></div>
+        </div>
+      </div>
+      <div class="modal-actions" style="justify-content:space-between;align-items:center;">
+        <span style="font-size:0.78rem;color:var(--ink-muted);">${bn ? 'বাতিল করতে এখনই চাপুন' : 'Cancel anytime before 0s'}</span>
+        <button type="button" class="btn btn-outline" id="del-cd-cancel">${bn ? 'বাতিল করুন' : 'Cancel'}</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const numEl = document.getElementById('del-cd-num');
+  const lblEl = document.getElementById('del-cd-label');
+  const fillEl = document.getElementById('del-cd-fill');
+  const cancelBtn = document.getElementById('del-cd-cancel');
+
+  const cancelNow = () => {
+    if (deleting) return;
+    clearDeleteCountdownModal();
+    showToast(bn ? 'ডিলিট বাতিল করা হয়েছে।' : 'Deletion cancelled.');
+  };
+
+  cancelBtn?.addEventListener('click', cancelNow);
+  backdrop.addEventListener('click', (ev) => {
+    if (ev.target === backdrop) cancelNow();
+  });
+  activeDeleteCountdownEsc = (ev) => {
+    if (ev.key === 'Escape') cancelNow();
+  };
+  document.addEventListener('keydown', activeDeleteCountdownEsc);
+
+  const executeDelete = async () => {
+    deleting = true;
+    if (activeDeleteCountdownTimer) {
+      clearInterval(activeDeleteCountdownTimer);
+      activeDeleteCountdownTimer = null;
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = bn ? 'ডিলিট হচ্ছে...' : 'Deleting...';
+    }
+    if (numEl) numEl.textContent = '0';
+    if (fillEl) fillEl.style.width = '0%';
+    if (lblEl) lblEl.textContent = bn ? 'স্থায়ীভাবে ডিলিট করা হচ্ছে...' : 'Deleting permanently...';
+    try {
+      await deleteMyApp(pkg, state.storeConfig?.workerBaseUrl || '');
+      state.myApps = await listMyApps(state.user.uid);
+      clearDeleteCountdownModal();
+      showToast(bn ? 'অ্যাপটি স্থায়ীভাবে ডিলিট করা হয়েছে।' : 'App permanently deleted.', 3600);
+      render();
+    } catch (err) {
+      deleting = false;
+      clearDeleteCountdownModal();
+      showToast(err.message || (bn ? 'ডিলিট ব্যর্থ হয়েছে।' : 'Delete failed.'), 4000);
+    }
+  };
+
+  activeDeleteCountdownTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      executeDelete();
+      return;
+    }
+    if (numEl) numEl.textContent = String(remaining);
+    if (lblEl) {
+      lblEl.textContent = bn
+        ? `${remaining} সেকেন্ড পরে অটোমেটিক ডিলিট হবে...`
+        : `Deleting automatically in ${remaining}s...`;
+    }
+    if (fillEl) {
+      fillEl.style.width = `${Math.max(0, Math.round((remaining / TOTAL_SEC) * 100))}%`;
+    }
+  }, 1000);
+}
+
 function renderDevMySubsTab(body) {
   const bn = state.lang === 'bn';
   const L = t(state.lang);
   const analyticsHtml = (state.myApps?.length || state.profile) ? renderDevAnalyticsBlock(bn) : '';
-  if (state.mySubs.length === 0) {
+  const myAppsSorted = [...(state.myApps || [])].sort((a, b) => {
+    const order = { published: 0, hidden: 1, banned: 2 };
+    return (order[a.status] ?? 9) - (order[b.status] ?? 9);
+  });
+  const livePkgSet = new Set(myAppsSorted.filter((a) => a.status === 'published').map((a) => a.packageName));
+
+  const myAppsHtml = myAppsSorted.length > 0 ? `<div class="panel" style="margin-bottom:16px;">
+    <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'আমার আপলোড করা অ্যাপসমূহ' : 'My Uploaded Apps'}</h2>
+    <p style="margin:0 0 10px;font-size:0.82rem;color:var(--ink-muted);">
+      ${bn
+        ? 'আপনি যেকোনো অ্যাপ স্টোর থেকে সাময়িকভাবে হাইড/আনহাইড করতে পারেন। ডিলিট বাটনে ক্লিক করলে ৩০ সেকেন্ড কাউন্টডাউন শেষে স্থায়ীভাবে মুছে যাবে।'
+        : 'You can temporarily hide or unhide your apps from the store. Clicking Delete starts a 30-second countdown before permanent removal.'}
+    </p>
+    ${myAppsSorted.map((a) => {
+      const isPub = a.status === 'published';
+      const isHidden = a.status === 'hidden';
+      const isBanned = a.status === 'banned';
+      const stCls = isPub ? 'status-published' : (isHidden ? 'status-hidden' : 'status-banned');
+      const stLbl = isPub
+        ? (bn ? 'লাইভ (প্রকাশিত)' : 'LIVE')
+        : isHidden
+          ? (bn ? 'হাইড করা আছে' : 'HIDDEN')
+          : (bn ? 'স্থগিত (Banned)' : 'BANNED');
+      return `<div class="list-row">
+        <div class="list-row-meta">
+          <div style="font-weight:700;">${esc(a.title || a.packageName)} <span class="mono" style="font-weight:400;color:var(--ink-muted);">v${esc(a.version || '1.0.0')}</span></div>
+          <div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${esc(a.packageName)} · ${(Number(a.downloadCount || 0)).toLocaleString()} ${bn ? 'ডাউনলোড' : 'downloads'}</div>
+          <div style="font-size:0.82rem;margin-top:4px;"><span class="${stCls}">${esc(stLbl)}</span></div>
+        </div>
+        <div class="list-row-actions">
+          ${isPub ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">${bn ? 'দেখুন' : 'View Live'}</a>` : ''}
+          ${!isBanned ? `<button type="button" class="btn btn-outline btn-sm" data-dev-toggle-hide="${esc(a.packageName)}">${isPub ? (bn ? 'হাইড করুন' : 'Hide') : (bn ? 'পাবলিশ করুন' : 'Unhide')}</button>` : ''}
+          ${!isBanned ? `<button type="button" class="btn btn-danger-outline btn-sm" data-dev-del-app="${esc(a.packageName)}">${bn ? 'ডিলিট' : 'Delete'}</button>` : `<span style="font-size:0.78rem;color:var(--danger);align-self:center;">${bn ? 'অ্যাডমিন কর্তৃক স্থগিত' : 'Suspended by admin'}</span>`}
+        </div>
+      </div>`;
+    }).join('')}
+  </div>` : '';
+
+  if (state.mySubs.length === 0 && myAppsSorted.length === 0) {
     body.innerHTML = `${analyticsHtml}<div class="empty-state">
       <h3 style="margin:0 0 6px;">${bn ? 'এখনো কোনো অ্যাপ সাবমিট করেননি' : 'No submissions yet'}</h3>
       <p style="margin:0 0 14px;color:var(--ink-muted);">${bn ? 'আপনার প্রথম Android APK সাবমিট করুন।' : 'Submit your first Android APK for review.'}</p>
@@ -712,13 +869,14 @@ function renderDevMySubsTab(body) {
     document.getElementById('go-submit-btn')?.addEventListener('click', () => { state.tab = 'submit'; render(); });
     return;
   }
-  body.innerHTML = `${analyticsHtml}<div class="panel">
+
+  const subsHtml = state.mySubs.length > 0 ? `<div class="panel">
     <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'আমার সাবমিশনসমূহ' : 'My Submissions'}</h2>
     ${state.mySubs.map((s) => {
       // STRICT: NEVER expose publishAfterMs or auto-approve countdown! Always show manual review message.
       const stClass = s.status === 'approved' ? 'status-approved' : (s.status === 'rejected' ? 'status-rejected' : 'status-pending');
       const stText = s.status === 'approved'
-        ? (bn ? 'প্রকাশিত (লাইভ)' : 'Published (Live)')
+        ? (livePkgSet.has(s.packageName) ? (bn ? 'প্রকাশিত (লাইভ)' : 'Published (Live)') : (bn ? 'অনুমোদিত (হাইড/মুছে ফেলা)' : 'Approved (Hidden/Removed)'))
         : s.status === 'rejected'
           ? (bn ? 'প্রত্যাখ্যাত' : 'Rejected')
           : L.underReviewNotice;
@@ -730,12 +888,51 @@ function renderDevMySubsTab(body) {
           ${s.status === 'rejected' && s.adminNote ? `<div style="font-size:0.8rem;color:var(--danger);margin-top:2px;">${esc(s.adminNote)}</div>` : ''}
         </div>
         <div class="list-row-actions">
-          ${s.status === 'approved' ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(s.packageName)}" target="_blank">View Live</a>` : ''}
+          ${s.status === 'approved' && livePkgSet.has(s.packageName) ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(s.packageName)}" target="_blank">${bn ? 'দেখুন' : 'View Live'}</a>` : ''}
           ${s.status === 'pending' ? `<button type="button" class="btn btn-danger-outline btn-sm" data-del-mysub="${esc(s.submissionId)}">${bn ? 'মুছুন' : 'Delete'}</button>` : ''}
         </div>
       </div>`;
     }).join('')}
-  </div>`;
+  </div>` : '';
+
+  body.innerHTML = `${analyticsHtml}${myAppsHtml}${subsHtml}`;
+
+  body.querySelectorAll('[data-dev-toggle-hide]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pkg = btn.dataset.devToggleHide;
+      const app = (state.myApps || []).find((a) => a.packageName === pkg);
+      if (!app || app.status === 'banned') return;
+      const nextStatus = app.status === 'published' ? 'hidden' : 'published';
+      try {
+        await withBusy(
+          nextStatus === 'hidden'
+            ? (bn ? 'অ্যাপ হাইড করা হচ্ছে...' : 'Hiding app...')
+            : (bn ? 'অ্যাপ পাবলিশ করা হচ্ছে...' : 'Publishing app...'),
+          '',
+          async () => {
+            await setMyAppVisibility(pkg, nextStatus);
+            state.myApps = await listMyApps(state.user.uid);
+          }
+        );
+        showToast(nextStatus === 'hidden'
+          ? (bn ? 'অ্যাপটি স্টোর থেকে হাইড করা হয়েছে।' : 'App hidden from the store.')
+          : (bn ? 'অ্যাপটি পুনরায় স্টোরে পাবলিশ করা হয়েছে।' : 'App is live again.'));
+        render();
+      } catch (err) {
+        showToast(err.message || (bn ? 'আপডেট ব্যর্থ হয়েছে।' : 'Update failed.'));
+      }
+    });
+  });
+
+  body.querySelectorAll('[data-dev-del-app]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pkg = btn.dataset.devDelApp;
+      const app = (state.myApps || []).find((a) => a.packageName === pkg);
+      if (!app || app.status === 'banned') return;
+      openDeleteAppCountdownModal(app);
+    });
+  });
+
   body.querySelectorAll('[data-del-mysub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm(bn ? 'এই সাবমিশনটি মুছবেন?' : 'Delete this pending submission?')) return;
@@ -1829,7 +2026,7 @@ function renderAdmApps(body) {
     b.addEventListener('click', async () => {
       const pkg = b.dataset.delApp;
       if (!confirm(`Delete "${pkg}" permanently?`)) return;
-      await adminDeleteApp(pkg);
+      await adminDeleteApp(pkg, state.storeConfig?.workerBaseUrl || '');
       showToast(`Deleted ${pkg}`);
       await loadWorkspace();
       render();

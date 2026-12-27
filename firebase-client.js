@@ -360,6 +360,33 @@ export async function listPublishedApps() {
   }
 }
 
+export async function listMyApps(uid) {
+  if (!uid) return [];
+  const { db } = await getFirebase();
+  try {
+    const snap = await getDocs(query(collection(db, 'apps'), where('ownerId', '==', uid)));
+    return snap.docs.map((d) => ({ ...d.data(), packageName: d.id }));
+  } catch {
+    return [];
+  }
+}
+
+export async function setMyAppVisibility(pkg, status) {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) throw new Error('Invalid Android package name.');
+  if (status !== 'published' && status !== 'hidden') throw new Error('Invalid visibility status.');
+  try {
+    await updateDoc(doc(db, 'apps', cleanPkg), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return status;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `apps/${cleanPkg}`, auth);
+  }
+}
+
 export async function listAllAppsAdmin() {
   const { db, auth } = await getFirebase();
   try {
@@ -488,18 +515,55 @@ export async function adminDeleteAppMedia(pkg, mediaId) {
   }
 }
 
-export async function adminDeleteApp(pkg) {
+export async function deleteMyApp(pkg, workerBaseUrl = '') {
   const { db, auth } = await getFirebase();
-  const cleanPkg = String(pkg).trim().toLowerCase();
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) throw new Error('Invalid Android package name.');
+
+  // Prefer server cleanup so release binaries, media, versions, and app doc are removed together.
+  const base = cleanOptionalUrl(workerBaseUrl, 300).replace(/\/+$/, '');
+  if (base && auth.currentUser) {
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${base}/apps/delete`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ packageName: cleanPkg }),
+      });
+      if (res.ok) return true;
+      if (res.status === 403 || res.status === 400) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Permission denied.');
+      }
+    } catch (err) {
+      if (/forbidden|banned|permission denied|own this app/i.test(String(err?.message || ''))) {
+        throw err;
+      }
+      // Fall through to direct Firestore delete if server endpoint is temporarily unreachable.
+    }
+  }
+
   try {
     const media = await listAppMedia(cleanPkg);
     for (const m of media) {
       await deleteDoc(doc(db, 'apps', cleanPkg, 'media', m.id));
     }
+    const versions = await listAppVersions(cleanPkg);
+    for (const v of versions) {
+      await deleteDoc(doc(db, 'apps', cleanPkg, 'versions', v.id));
+    }
     await deleteDoc(doc(db, 'apps', cleanPkg));
+    return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `apps/${cleanPkg}`, auth);
   }
+}
+
+export async function adminDeleteApp(pkg, workerBaseUrl = '') {
+  return deleteMyApp(pkg, workerBaseUrl);
 }
 
 // ---- Banned Packages ----

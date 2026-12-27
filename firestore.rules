@@ -397,26 +397,51 @@ service cloud.firestore {
       allow delete: if isValidId(assetId) && isAdmin();
     }
 
-    // ---- apps/{packageName} (public live catalog; Admin writes) ----
+    // ---- apps/{packageName} (public live catalog; Admin full control; Owner hide/unhide/delete non-banned) ----
     match /apps/{packageName} {
       allow get: if isValidPkg(packageName);
-      allow list: if resource.data.status == 'published' || isAdmin();
+      allow list: if resource.data.status == 'published'
+        || isAdmin()
+        || (isVerified() && resource.data.ownerId == request.auth.uid);
       allow create: if isValidPkg(packageName) && isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time;
-      allow update: if isValidPkg(packageName) && isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time;
-      allow delete: if isValidPkg(packageName) && isAdmin();
+      allow update: if isValidPkg(packageName) && (
+        (isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time) ||
+        (isVerified()
+          && existing().ownerId == request.auth.uid
+          && existing().status in ['published', 'hidden']
+          && incoming().status in ['published', 'hidden']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && incoming().updatedAt == request.time)
+      );
+      allow delete: if isValidPkg(packageName) && (
+        isAdmin() ||
+        (isVerified() && existing().ownerId == request.auth.uid && existing().status in ['published', 'hidden'])
+      );
 
       match /media/{mediaId} {
         allow get: if isValidPkg(packageName) && isValidId(mediaId);
         allow list: if true;
         allow create, update: if isValidPkg(packageName) && isValidId(mediaId) && isAdmin() && isValidAppMedia(incoming(), packageName) && incoming().createdAt == request.time;
-        allow delete: if isValidPkg(packageName) && isValidId(mediaId) && isAdmin();
+        allow delete: if isValidPkg(packageName) && isValidId(mediaId) && (
+          isAdmin() || (
+            isVerified()
+            && get(/databases/$(database)/documents/apps/$(packageName)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/apps/$(packageName)).data.status in ['published', 'hidden']
+          )
+        );
       }
 
-      // Version history & changelogs (public read; Admin/Worker writes)
+      // Version history & changelogs (public read; Admin/Worker writes; Owner delete with non-banned app)
       match /versions/{versionId} {
         allow get, list: if isValidPkg(packageName);
         allow create, update: if isValidPkg(packageName) && isValidId(versionId) && isAdmin() && isValidAppVersion(incoming(), packageName) && incoming().createdAt == request.time;
-        allow delete: if isValidPkg(packageName) && isValidId(versionId) && isAdmin();
+        allow delete: if isValidPkg(packageName) && isValidId(versionId) && (
+          isAdmin() || (
+            isVerified()
+            && get(/databases/$(database)/documents/apps/$(packageName)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/apps/$(packageName)).data.status in ['published', 'hidden']
+          )
+        );
       }
 
       // Per-app daily download analytics (Worker writes; Owner/Admin read)
