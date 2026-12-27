@@ -397,7 +397,7 @@ service cloud.firestore {
       allow delete: if isValidId(assetId) && isAdmin();
     }
 
-    // ---- apps/{packageName} (public live catalog; Admin full control; Owner hide/unhide/delete non-banned) ----
+    // ---- apps/{packageName} (public live catalog; Admin full control; Owner edit/hide/unhide/delete non-banned) ----
     match /apps/{packageName} {
       allow get: if isValidPkg(packageName);
       allow list: if resource.data.status == 'published'
@@ -410,7 +410,23 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid
           && existing().status in ['published', 'hidden']
           && incoming().status in ['published', 'hidden']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'shortDesc', 'fullDesc', 'category', 'tags', 'minAndroid',
+            'changelog', 'iconUrl', 'ogImageUrl', 'screenshotUrls', 'offline', 'noAds',
+            'status', 'updatedAt'
+          ])
+          && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80
+          && incoming().shortDesc is string && incoming().shortDesc.size() <= 160
+          && (!('fullDesc' in incoming()) || (incoming().fullDesc is string && incoming().fullDesc.size() <= 4000))
+          && incoming().category is string && incoming().category.size() >= 1 && incoming().category.size() <= 40
+          && (!('tags' in incoming()) || isValidStringList(incoming().tags, 12, 30))
+          && (!('minAndroid' in incoming()) || (incoming().minAndroid is string && incoming().minAndroid.size() <= 40))
+          && (!('changelog' in incoming()) || (incoming().changelog is string && incoming().changelog.size() <= 1500))
+          && (!('iconUrl' in incoming()) || (incoming().iconUrl is string && incoming().iconUrl.size() <= 600))
+          && (!('ogImageUrl' in incoming()) || (incoming().ogImageUrl is string && incoming().ogImageUrl.size() <= 600))
+          && (!('screenshotUrls' in incoming()) || isValidStringList(incoming().screenshotUrls, 10, 600))
+          && (!('offline' in incoming()) || incoming().offline is bool)
+          && (!('noAds' in incoming()) || incoming().noAds is bool)
           && incoming().updatedAt == request.time)
       );
       allow delete: if isValidPkg(packageName) && (
@@ -421,7 +437,16 @@ service cloud.firestore {
       match /media/{mediaId} {
         allow get: if isValidPkg(packageName) && isValidId(mediaId);
         allow list: if true;
-        allow create, update: if isValidPkg(packageName) && isValidId(mediaId) && isAdmin() && isValidAppMedia(incoming(), packageName) && incoming().createdAt == request.time;
+        allow create, update: if isValidPkg(packageName) && isValidId(mediaId)
+          && isValidAppMedia(incoming(), packageName)
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() || (
+              isVerified()
+              && get(/databases/$(database)/documents/apps/$(packageName)).data.ownerId == request.auth.uid
+              && get(/databases/$(database)/documents/apps/$(packageName)).data.status in ['published', 'hidden']
+            )
+          );
         allow delete: if isValidPkg(packageName) && isValidId(mediaId) && (
           isAdmin() || (
             isVerified()

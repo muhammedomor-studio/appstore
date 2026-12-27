@@ -1,4 +1,4 @@
-const CACHE = 'miniappstorebd-v11';
+const CACHE = 'miniappstorebd-v13';
 const ASSETS = [
   '/appstore/assets/logo.png',
   '/appstore/assets/favicon.png',

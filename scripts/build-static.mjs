@@ -150,7 +150,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/appstore/styles.css?v=12" />
+  <link rel="stylesheet" href="/appstore/styles.css?v=14" />
   ${jsonLdScript}
 </head>
 <body>
@@ -211,7 +211,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js?v=15"></script>
+  <script type="module" src="/appstore/app.js?v=16"></script>
 </body>
 </html>
 `;

@@ -387,6 +387,39 @@ export async function setMyAppVisibility(pkg, status) {
   }
 }
 
+export async function ownerUpdateApp(pkg, fields) {
+  const { db, auth } = await getFirebase();
+  const cleanPkg = String(pkg || '').trim().toLowerCase();
+  if (!PKG_REGEX.test(cleanPkg)) throw new Error('Invalid Android package name.');
+  const title = String(fields?.title || '').trim().slice(0, 80);
+  if (!title) throw new Error('App title is required.');
+  const category = String(fields?.category || 'Utilities').trim().slice(0, 40) || 'Utilities';
+  const payload = {
+    title,
+    shortDesc: String(fields?.shortDesc || '').trim().slice(0, 160),
+    fullDesc: String(fields?.fullDesc || '').trim().slice(0, 4000),
+    category,
+    tags: cleanStringList(fields?.tags, 12, 30),
+    minAndroid: String(fields?.minAndroid || 'Android 7.0+').trim().slice(0, 40),
+    changelog: String(fields?.changelog || '').trim().slice(0, 1500),
+    offline: Boolean(fields?.offline),
+    noAds: Boolean(fields?.noAds),
+    updatedAt: serverTimestamp(),
+  };
+  if (fields?.status === 'published' || fields?.status === 'hidden') {
+    payload.status = fields.status;
+  }
+  if (typeof fields?.iconUrl === 'string') payload.iconUrl = fields.iconUrl.trim().slice(0, 600);
+  if (typeof fields?.ogImageUrl === 'string') payload.ogImageUrl = fields.ogImageUrl.trim().slice(0, 600);
+  if (Array.isArray(fields?.screenshotUrls)) payload.screenshotUrls = cleanStringList(fields.screenshotUrls, 10, 600);
+  try {
+    await updateDoc(doc(db, 'apps', cleanPkg), payload);
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `apps/${cleanPkg}`, auth);
+  }
+}
+
 export async function listAllAppsAdmin() {
   const { db, auth } = await getFirebase();
   try {
@@ -1557,6 +1590,17 @@ export async function listReviews(pkg) {
   } catch {
     return [];
   }
+}
+
+export async function listReviewsForPackages(pkgs = []) {
+  const unique = [...new Set((pkgs || []).map((p) => String(p || '').trim().toLowerCase()).filter((p) => PKG_REGEX.test(p)))];
+  if (!unique.length) return [];
+  const lists = await Promise.all(unique.map((pkg) => listReviews(pkg).catch(() => [])));
+  return lists.flat().sort((a, b) => {
+    const ta = a.updatedAt?.seconds || a.createdAt?.seconds || 0;
+    const tb = b.updatedAt?.seconds || b.createdAt?.seconds || 0;
+    return tb - ta;
+  });
 }
 
 export async function listAllReviewsAdmin() {

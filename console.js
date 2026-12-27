@@ -14,16 +14,16 @@ import {
   compressImageToDataUrl, compressCover1200x630, computeSha256,
   uploadApkToWorker, notifyWorker, createTelegramLinkCode, fetchDevAnalytics,
   getStoreConfig, saveStoreConfig, getStoreAsset, saveStoreAsset,
-  listAllAppsAdmin, listPublishedApps, listMyApps, setMyAppVisibility, deleteMyApp, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
+  listAllAppsAdmin, listPublishedApps, listMyApps, setMyAppVisibility, ownerUpdateApp, deleteMyApp, adminSaveApp, adminSaveAppMediaItem, listAppMedia, adminDeleteAppMedia, adminDeleteApp, adminRollbackApp,
   listBannedPackages, banPackage, unbanPackage,
   getDeveloperProfile, getDeveloperPrivate, saveDeveloperProfile, listAllDevelopers, adminUpdateDeveloperFlags,
   getMyDeveloperInvite, adminListDeveloperInvites, adminCreateDeveloperInvite, adminDeleteDeveloperInvite, checkHandleAvailable,
   createSubmission, listMySubmissions, listAllSubmissions, listSubmissionMedia,
   updateSubmissionStatus, adminApproveAndPublishSubmission, deleteSubmission,
-  listAllReviewsAdmin, deleteReview,
+  listReviewsForPackages, replyToReview, listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=13';
+} from '/appstore/firebase-client.js?v=14';
 
 const BASE = '/appstore';
 
@@ -51,8 +51,19 @@ const state = {
   myInvite: null,
   mySubs: [],
   myApps: [],
+  myReviews: [],
   myFeedbacks: [],
   devStats: null,
+  myAppsFilter: 'all',
+  myAppsQuery: '',
+  reviewAppFilter: 'all',
+  reviewStatusFilter: 'all',
+  devEditingPkg: null,
+  devEditIcon: null,
+  devEditOg: null,
+  devEditShots: [],
+  devEditExistingMedia: [],
+  pendingUpdatePkg: '',
   // Admin data
   allApps: [],
   allSubs: [],
@@ -466,6 +477,7 @@ function getHashTab() {
 function switchTab(nextTab, replace = false) {
   state.tab = nextTab;
   state.editingPkg = null;
+  state.devEditingPkg = null;
   const newHash = `#${nextTab}`;
   if (location.hash !== newHash) {
     if (replace) history.replaceState({}, '', newHash);
@@ -528,6 +540,11 @@ async function loadWorkspace() {
   try {
     state.myApps = await listMyApps(state.user.uid);
   } catch { state.myApps = []; }
+  try {
+    state.myReviews = (!state.isAdmin && state.myApps.length)
+      ? await listReviewsForPackages(state.myApps.map((a) => a.packageName))
+      : [];
+  } catch { state.myReviews = []; }
   if (state.storeConfig?.workerBaseUrl) {
     fetchDevAnalytics(state.storeConfig.workerBaseUrl).then((ds) => {
       if (ds && ds.ok) {
@@ -564,7 +581,7 @@ async function loadWorkspace() {
     state.logoAsset = logoAsset;
     state.ogAsset = ogAsset;
   } else {
-    const allowed = ['my', 'submit', 'profile', 'feedback'];
+    const allowed = ['my', 'reviews', 'submit', 'profile', 'feedback'];
     state.tab = allowed.includes(hTab) ? hTab : (allowed.includes(state.tab) ? state.tab : (state.profile ? 'my' : 'profile'));
   }
 }
@@ -616,8 +633,10 @@ function render() {
 function renderDeveloperConsole(root) {
   const bn = state.lang === 'bn';
   const myCount = Math.max(state.myApps.length, 0) + Math.max(state.mySubs.filter((s) => s.status !== 'approved').length, 0);
+  const unrepliedCount = (state.myReviews || []).filter((r) => !String(r.developerReply || '').trim()).length;
   const tabs = [
     { key: 'my', label: bn ? `আমার অ্যাপ (${myCount})` : `My Apps (${myCount})` },
+    { key: 'reviews', label: bn ? `রিভিউ${unrepliedCount ? ` (${unrepliedCount})` : ''}` : `Reviews${unrepliedCount ? ` (${unrepliedCount})` : ''}` },
     { key: 'submit', label: bn ? 'অ্যাপ সাবমিট' : 'Submit App' },
     { key: 'profile', label: bn ? 'প্রোফাইল ও বট' : 'Profile & Bot' },
     { key: 'feedback', label: bn ? 'ফিডব্যাক' : 'Feedback' },
@@ -638,6 +657,7 @@ function renderDeveloperConsole(root) {
   const body = document.getElementById('con-body');
   if (state.tab === 'profile') renderDevProfileTab(body);
   else if (state.tab === 'submit') renderDevSubmitTab(body);
+  else if (state.tab === 'reviews') renderDevReviewsTab(body);
   else if (state.tab === 'feedback') renderDevFeedbackTab(body);
   else renderDevMySubsTab(body);
 }
@@ -818,55 +838,481 @@ function openDeleteAppCountdownModal(app) {
   }, 1000);
 }
 
+function devAppIconSrc(app) {
+  const workerBase = String(state.storeConfig?.workerBaseUrl || '').replace(/\/+$/, '');
+  const direct = safeImgSrc(app?.iconUrl || '');
+  if (direct) return direct;
+  if (workerBase && app?.packageName) return `${workerBase}/media/app/${encodeURIComponent(app.packageName)}/icon`;
+  return '';
+}
+
+function renderDevAppEditor(body) {
+  const bn = state.lang === 'bn';
+  const existing = (state.myApps || []).find((a) => a.packageName === state.devEditingPkg);
+  if (!existing || existing.status === 'banned') {
+    state.devEditingPkg = null;
+    return renderDevMySubsTab(body);
+  }
+  const cats = getCategories();
+  const curIcon = safeImgSrc(state.devEditIcon?.dataUrl || state.devEditExistingMedia.find((m) => m.kind === 'icon')?.dataUrl || devAppIconSrc(existing));
+  const curOg = safeImgSrc(state.devEditOg?.dataUrl || state.devEditExistingMedia.find((m) => m.kind === 'og')?.dataUrl || existing.ogImageUrl || '');
+  body.innerHTML = `<div class="panel">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">
+      <div>
+        <h2 style="margin:0;font-size:1.18rem;">${bn ? `অ্যাপ এডিট: ${esc(existing.title)}` : `Edit App: ${esc(existing.title)}`}</h2>
+        <div class="mono" style="font-size:0.76rem;color:var(--ink-muted);margin-top:2px;">${esc(existing.packageName)} · v${esc(existing.version || '1.0.0')}</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-sm" id="dev-edit-update-apk">${bn ? 'নতুন APK আপডেট' : 'Update APK'}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="dev-edit-cancel">${bn ? '← ফিরে যান' : '← Back'}</button>
+      </div>
+    </div>
+    <div class="notice" style="margin-bottom:14px;font-size:0.82rem;">
+      ${bn
+        ? 'এখান থেকে নাম, বর্ণনা, ক্যাটাগরি, ট্যাগ, চ্যাঞ্জলগ, আইকন, ব্যানার ও স্ক্রিনশট সরাসরি আপডেট করতে পারবেন। নতুন APK ফাইল বা ভার্সন আপলোড করতে “নতুন APK আপডেট” বাটনে যান।'
+        : 'Update title, descriptions, category, tags, changelog, icon, banner, and screenshots directly. To upload a new APK version, click “Update APK”.'}
+    </div>
+    <form id="dev-app-edit-form">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>${bn ? 'অ্যাপের নাম *' : 'App Title *'}</label>
+          <input class="input" id="de-title" required maxlength="80" value="${esc(existing.title || '')}" />
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'ক্যাটাগরি' : 'Category'}</label>
+          <select class="select" id="de-cat">${cats.map((c) => `<option value="${esc(c)}" ${existing.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'সংক্ষিপ্ত বর্ণনা * (সর্বোচ্চ ১৬০ অক্ষর)' : 'Short Description * (max 160 chars)'}</label>
+          <input class="input" id="de-short" required maxlength="160" value="${esc(existing.shortDesc || '')}" />
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'বিস্তারিত বর্ণনা' : 'Full Description'}</label>
+          <textarea class="textarea" id="de-full" maxlength="4000">${esc(existing.fullDesc || '')}</textarea>
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'কী নতুন / Changelog' : "What's New / Changelog"}</label>
+          <textarea class="textarea" id="de-change" maxlength="1500" style="min-height:76px;">${esc(existing.changelog || '')}</textarea>
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'ট্যাগসমূহ (কমা দিয়ে)' : 'Tags (comma separated)'}</label>
+          <input class="input" id="de-tags" maxlength="200" value="${esc(Array.isArray(existing.tags) ? existing.tags.join(', ') : '')}" placeholder="utility, offline, fast" />
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'সর্বনিম্ন Android' : 'Min Android'}</label>
+          <input class="input" id="de-min" maxlength="40" value="${esc(existing.minAndroid || 'Android 7.0+')}" />
+        </div>
+        <div class="form-group full" style="display:flex;flex-wrap:wrap;flex-direction:row;gap:16px;align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="de-offline" ${existing.offline ? 'checked' : ''} /> ${bn ? 'অফলাইনে চলে' : 'Works offline'}</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="de-noads" ${existing.noAds ? 'checked' : ''} /> ${bn ? 'বিজ্ঞাপনমুক্ত' : 'No ads'}</label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <span>${bn ? 'দৃশ্যমানতা:' : 'Visibility:'}</span>
+            <select class="select" id="de-status" style="width:auto;padding:5px 10px;">
+              <option value="published" ${existing.status === 'published' ? 'selected' : ''}>${bn ? 'লাইভ (Published)' : 'Published'}</option>
+              <option value="hidden" ${existing.status === 'hidden' ? 'selected' : ''}>${bn ? 'হাইড (Hidden)' : 'Hidden'}</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'নতুন আইকন আপলোড (ঐচ্ছিক)' : 'Replace Icon (optional)'}</label>
+          <input type="file" class="input" id="de-icon-file" accept="image/*" />
+          <span class="form-hint" id="de-icon-hint">${curIcon ? (bn ? 'বর্তমান আইকন সেট আছে।' : 'Current icon loaded.') : ''}</span>
+        </div>
+        <div class="form-group">
+          <label>${bn ? 'শেয়ার ব্যানার (1200×630)' : 'Share Banner / OG Image (1200×630)'}</label>
+          <input type="file" class="input" id="de-og-file" accept="image/*" />
+          <span class="form-hint" id="de-og-hint">${curOg ? (bn ? 'বর্তমান ব্যানার সেট আছে।' : 'Current banner loaded.') : ''}</span>
+        </div>
+        <div class="form-group full">
+          <label>${bn ? 'নতুন স্ক্রিনশট যোগ করুন (সর্বোচ্চ ৬টি)' : 'Add Screenshots (up to 6)'}</label>
+          <input type="file" class="input" id="de-shots-file" accept="image/*" multiple />
+          <span class="form-hint" id="de-shots-hint"></span>
+        </div>
+      </div>
+
+      ${(curIcon || curOg) ? `
+        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;margin-top:14px;">
+          ${curIcon ? `<div><div style="font-size:0.78rem;color:var(--ink-muted);margin-bottom:4px;">${bn ? 'আইকন প্রিভিউ' : 'Icon Preview'}</div><img id="de-icon-prev" src="${esc(curIcon)}" alt="" style="width:68px;height:68px;border-radius:16px;object-fit:cover;border:1px solid var(--border);background:var(--surface-muted);" /></div>` : ''}
+          ${curOg ? `<div class="og-preview" style="max-width:300px;"><img class="og-preview-img" id="de-og-prev" src="${esc(curOg)}" alt="" /><div class="og-preview-body"><p class="og-preview-domain">omor.is-a.dev</p><p class="og-preview-title" id="de-og-title">${esc(existing.title)} — App Store</p><p class="og-preview-desc" id="de-og-desc">${esc(existing.shortDesc || '')}</p></div></div>` : ''}
+        </div>
+      ` : ''}
+
+      ${state.devEditExistingMedia.length ? `
+        <div style="margin-top:14px;">
+          <div style="font-size:0.82rem;font-weight:600;">${bn ? `সংরক্ষিত মিডিয়া (${state.devEditExistingMedia.length})` : `Stored Media (${state.devEditExistingMedia.length})`}</div>
+          <div class="shot-admin-grid">
+            ${state.devEditExistingMedia.map((m) => `<div class="shot-admin-item"><img src="${esc(safeImgSrc(m.dataUrl))}" alt="" /><div class="shot-admin-foot"><span>${esc(m.kind)}</span><button type="button" data-dev-del-media="${esc(m.id)}" title="Delete" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;font-size:1rem;">×</button></div></div>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${state.devEditShots.length ? `
+        <div style="margin-top:12px;">
+          <div style="font-size:0.82rem;font-weight:600;">${bn ? `নতুন স্ক্রিনশট (${state.devEditShots.length})` : `New Screenshots (${state.devEditShots.length})`}</div>
+          <div class="shot-admin-grid">
+            ${state.devEditShots.map((s, idx) => `<div class="shot-admin-item"><img src="${esc(safeImgSrc(s.dataUrl))}" alt="" /><div class="shot-admin-foot"><span>+${idx + 1}</span><button type="button" data-dev-drop-shot="${idx}" style="border:none;background:none;color:var(--danger);cursor:pointer;font-weight:700;font-size:1rem;">×</button></div></div>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center;">
+        <button type="submit" class="btn btn-primary">${bn ? 'পরিবর্তন সেভ করুন' : 'Save Changes'}</button>
+        <button type="button" class="btn btn-outline" id="dev-edit-cancel-2">${bn ? 'বাতিল' : 'Cancel'}</button>
+      </div>
+    </form>
+  </div>`;
+
+  const closeEditor = () => {
+    state.devEditingPkg = null;
+    state.devEditIcon = null;
+    state.devEditOg = null;
+    state.devEditShots = [];
+    state.devEditExistingMedia = [];
+    render();
+  };
+  document.getElementById('dev-edit-cancel')?.addEventListener('click', closeEditor);
+  document.getElementById('dev-edit-cancel-2')?.addEventListener('click', closeEditor);
+  document.getElementById('dev-edit-update-apk')?.addEventListener('click', () => {
+    state.pendingUpdatePkg = existing.packageName;
+    state.subType = 'update';
+    state.devEditingPkg = null;
+    switchTab('submit');
+  });
+
+  document.getElementById('de-title')?.addEventListener('input', (e) => {
+    const el = document.getElementById('de-og-title');
+    if (el) el.textContent = `${e.target.value || existing.title} — App Store`;
+  });
+  document.getElementById('de-short')?.addEventListener('input', (e) => {
+    const el = document.getElementById('de-og-desc');
+    if (el) el.textContent = e.target.value || '';
+  });
+
+  document.getElementById('de-icon-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      state.devEditIcon = await compressImageToDataUrl(f, { maxW: 320, maxH: 320, maxBytes: 55000, quality: 0.78 });
+      document.getElementById('de-icon-hint').textContent = `Compressed: ${Math.round(state.devEditIcon.byteSize / 1024)} KB`;
+      const prev = document.getElementById('de-icon-prev');
+      if (prev) prev.src = state.devEditIcon.dataUrl;
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById('de-og-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      state.devEditOg = await compressCover1200x630(f, 95000);
+      document.getElementById('de-og-hint').textContent = `Compressed 1200×630: ${Math.round(state.devEditOg.byteSize / 1024)} KB`;
+      const prev = document.getElementById('de-og-prev');
+      if (prev) prev.src = state.devEditOg.dataUrl;
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById('de-shots-file')?.addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])].slice(0, 6);
+    if (!files.length) return;
+    try {
+      for (const f of files) {
+        const c = await compressImageToDataUrl(f, { maxW: 720, maxH: 1280, maxBytes: 90000, quality: 0.75 });
+        state.devEditShots.push(c);
+      }
+      render();
+    } catch (err) { showToast(err.message); }
+  });
+  body.querySelectorAll('[data-dev-drop-shot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.devEditShots.splice(Number(btn.dataset.devDropShot), 1);
+      render();
+    });
+  });
+  body.querySelectorAll('[data-dev-del-media]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm(bn ? 'এই ছবিটি মুছে ফেলবেন?' : 'Delete this media item?')) return;
+      try {
+        await adminDeleteAppMedia(existing.packageName, btn.dataset.devDelMedia);
+        state.devEditExistingMedia = await listAppMedia(existing.packageName);
+        render();
+      } catch (err) { showToast(err.message || (bn ? 'মুছে ফেলা যায়নি।' : 'Could not delete media.')); }
+    });
+  });
+
+  document.getElementById('dev-app-edit-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const pkg = existing.packageName;
+    try {
+      await withBusy(bn ? 'পরিবর্তন সেভ হচ্ছে...' : 'Saving changes...', '', async () => {
+        await ownerUpdateApp(pkg, {
+          title: document.getElementById('de-title').value.trim(),
+          category: document.getElementById('de-cat').value,
+          shortDesc: document.getElementById('de-short').value.trim(),
+          fullDesc: document.getElementById('de-full').value.trim(),
+          changelog: document.getElementById('de-change').value.trim(),
+          tags: document.getElementById('de-tags').value,
+          minAndroid: document.getElementById('de-min').value.trim(),
+          offline: document.getElementById('de-offline').checked,
+          noAds: document.getElementById('de-noads').checked,
+          status: document.getElementById('de-status').value,
+        });
+        if (state.devEditIcon) {
+          await adminSaveAppMediaItem(pkg, 'icon', { kind: 'icon', order: 0, ...state.devEditIcon });
+        }
+        if (state.devEditOg) {
+          await adminSaveAppMediaItem(pkg, 'og', { kind: 'og', order: 0, ...state.devEditOg });
+        }
+        const shotBase = state.devEditExistingMedia.filter((m) => m.kind === 'screenshot').length;
+        for (let i = 0; i < state.devEditShots.length; i++) {
+          await adminSaveAppMediaItem(pkg, `shot_${Date.now()}_${i}`, { kind: 'screenshot', order: shotBase + i + 1, ...state.devEditShots[i] });
+        }
+        state.myApps = await listMyApps(state.user.uid);
+      });
+      showToast(bn ? 'অ্যাপ সফলভাবে আপডেট হয়েছে!' : 'App updated successfully!');
+      closeEditor();
+    } catch (err) {
+      showToast(err.message || (bn ? 'আপডেট ব্যর্থ হয়েছে।' : 'Update failed.'), 4200);
+    }
+  });
+}
+
+function renderDevReviewsTab(body) {
+  const bn = state.lang === 'bn';
+  const myApps = state.myApps || [];
+  const allReviews = state.myReviews || [];
+  const appByPkg = new Map(myApps.map((a) => [a.packageName, a]));
+  const totalCount = allReviews.length;
+  const unrepliedCount = allReviews.filter((r) => !String(r.developerReply || '').trim()).length;
+  const avgRating = totalCount
+    ? (allReviews.reduce((s, r) => s + Number(r.rating || 0), 0) / totalCount).toFixed(1)
+    : '—';
+
+  const filtered = allReviews.filter((r) => {
+    if (state.reviewAppFilter !== 'all' && r.packageName !== state.reviewAppFilter) return false;
+    const hasReply = Boolean(String(r.developerReply || '').trim());
+    if (state.reviewStatusFilter === 'unreplied' && hasReply) return false;
+    if (state.reviewStatusFilter === 'replied' && !hasReply) return false;
+    return true;
+  });
+
+  const formatDate = (ts) => {
+    const sec = ts?.seconds || 0;
+    if (!sec) return '';
+    try { return new Date(sec * 1000).toLocaleDateString(bn ? 'bn-BD' : 'en-US', { year: 'numeric', month: 'short', day: 'numeric' }); } catch { return ''; }
+  };
+
+  body.innerHTML = `
+    <div class="panel" style="margin-bottom:16px;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <div>
+          <h2 style="margin:0;font-size:1.15rem;">${bn ? 'ইউজার রিভিউ ও রিপ্লাই' : 'User Reviews & Replies'}</h2>
+          <p style="margin:2px 0 0;font-size:0.82rem;color:var(--ink-muted);">
+            ${bn ? 'আপনার অ্যাপে আসা রিভিউ দেখুন এবং সরাসরি অফিসিয়াল রিপ্লাই দিন।' : 'Respond directly to users reviewing your apps.'}
+          </p>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" id="dev-rev-refresh">${bn ? 'রিফ্রেশ' : 'Refresh'}</button>
+      </div>
+      <div class="kpi-grid" style="margin-bottom:14px;">
+        <div class="kpi-card"><div class="kpi-val">${totalCount}</div><div class="kpi-lbl">${bn ? 'মোট রিভিউ' : 'Total Reviews'}</div></div>
+        <div class="kpi-card"><div class="kpi-val">${avgRating === '—' ? '—' : `★ ${avgRating}`}</div><div class="kpi-lbl">${bn ? 'গড় রেটিং' : 'Avg Rating'}</div></div>
+        <div class="kpi-card"><div class="kpi-val" style="${unrepliedCount ? 'color:var(--warn);' : ''}">${unrepliedCount}</div><div class="kpi-lbl">${bn ? 'রিপ্লাই বাকি' : 'Needs Reply'}</div></div>
+      </div>
+      <div class="dev-toolbar">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${[
+            { k: 'all', l: bn ? `সব (${totalCount})` : `All (${totalCount})` },
+            { k: 'unreplied', l: bn ? `রিপ্লাই বাকি (${unrepliedCount})` : `Needs Reply (${unrepliedCount})` },
+            { k: 'replied', l: bn ? `রিপ্লাই দেওয়া (${totalCount - unrepliedCount})` : `Replied (${totalCount - unrepliedCount})` },
+          ].map((f) => `<button type="button" class="sort-btn ${state.reviewStatusFilter === f.k ? 'active' : ''}" data-rv-status="${f.k}">${esc(f.l)}</button>`).join('')}
+        </div>
+        ${myApps.length > 1 ? `
+          <select class="select" id="dev-rev-app-filter" style="width:auto;min-width:170px;padding:7px 10px;font-size:0.84rem;">
+            <option value="all">${bn ? 'সব অ্যাপ' : 'All Apps'}</option>
+            ${myApps.map((a) => `<option value="${esc(a.packageName)}" ${state.reviewAppFilter === a.packageName ? 'selected' : ''}>${esc(a.title || a.packageName)}</option>`).join('')}
+          </select>
+        ` : ''}
+      </div>
+    </div>
+
+    ${filtered.length === 0 ? `<div class="empty-state">
+      <h3 style="margin:0 0 6px;">${totalCount === 0 ? (bn ? 'এখনো কোনো রিভিউ আসেনি' : 'No reviews yet') : (bn ? 'এই ফিল্টারে কোনো রিভিউ নেই' : 'No reviews match this filter')}</h3>
+      <p style="margin:0;color:var(--ink-muted);font-size:0.86rem;">${bn ? 'ইউজাররা আপনার অ্যাপে রিভিউ দিলে এখানে দেখা যাবে।' : 'User reviews on your apps will appear here.'}</p>
+    </div>` : `
+      <div class="dev-reviews-list">
+        ${filtered.map((r) => {
+          const app = appByPkg.get(r.packageName);
+          const stars = '★'.repeat(Math.max(0, Math.min(5, Number(r.rating || 0)))) + '☆'.repeat(Math.max(0, 5 - Math.max(0, Math.min(5, Number(r.rating || 0)))));
+          const hasReply = Boolean(String(r.developerReply || '').trim());
+          const dateTxt = formatDate(r.updatedAt || r.createdAt);
+          return `<div class="panel dev-review-card">
+            <div class="dev-review-head">
+              <div>
+                <div style="font-weight:700;font-size:0.94rem;">${esc(r.userName || 'User')} <span style="color:#d97706;font-size:0.86rem;letter-spacing:1px;">${stars}</span></div>
+                <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${esc(app?.title || r.packageName)} · ${esc(r.packageName)}${dateTxt ? ` · ${esc(dateTxt)}` : ''}</div>
+              </div>
+              <span class="dev-chip ${hasReply ? 'chip-live' : 'chip-warn'}">${hasReply ? (bn ? 'রিপ্লাই দেওয়া' : 'Replied') : (bn ? 'রিপ্লাই বাকি' : 'Needs reply')}</span>
+            </div>
+            <p style="margin:10px 0 12px;font-size:0.9rem;line-height:1.5;color:var(--ink);">${esc(r.comment || (bn ? '(কোনো মন্তব্য লেখা হয়নি)' : '(No written comment)'))}</p>
+            <div class="dev-reply-box">
+              <textarea class="textarea" data-rev-input="${esc(r.id)}" maxlength="600" style="min-height:66px;font-size:0.85rem;" placeholder="${bn ? 'ইউজারের জন্য আপনার অফিসিয়াল রিপ্লাই লিখুন...' : 'Write your official developer reply...'}">${esc(r.developerReply || '')}</textarea>
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+                <span style="font-size:0.75rem;color:var(--ink-muted);">${bn ? 'রিপ্লাইটি স্টোর পেজে “Developer Reply” হিসেবে দেখা যাবে।' : 'Shown publicly on the app page as “Developer Reply”.'}</span>
+                <button type="button" class="btn btn-primary btn-sm" data-rev-save="${esc(r.id)}">${hasReply ? (bn ? 'রিপ্লাই আপডেট' : 'Update Reply') : (bn ? 'রিপ্লাই পাঠান' : 'Send Reply')}</button>
+              </div>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    `}
+  `;
+
+  document.getElementById('dev-rev-refresh')?.addEventListener('click', async () => {
+    try {
+      await withBusy(bn ? 'রিভিউ লোড হচ্ছে...' : 'Refreshing reviews...', '', async () => {
+        state.myReviews = await listReviewsForPackages((state.myApps || []).map((a) => a.packageName));
+      });
+      render();
+    } catch (err) {
+      showToast(err.message || (bn ? 'রিফ্রেশ ব্যর্থ।' : 'Refresh failed.'));
+    }
+  });
+  body.querySelectorAll('[data-rv-status]').forEach((b) => {
+    b.addEventListener('click', () => { state.reviewStatusFilter = b.dataset.rvStatus; render(); });
+  });
+  document.getElementById('dev-rev-app-filter')?.addEventListener('change', (e) => {
+    state.reviewAppFilter = e.target.value;
+    render();
+  });
+  body.querySelectorAll('[data-rev-save]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const rid = btn.dataset.revSave;
+      const inp = body.querySelector(`[data-rev-input="${CSS.escape(rid)}"]`);
+      const text = String(inp?.value || '').trim();
+      try {
+        await withBusy(bn ? 'রিপ্লাই সেভ হচ্ছে...' : 'Saving reply...', '', async () => {
+          await replyToReview(rid, text);
+          const target = state.myReviews.find((x) => x.id === rid);
+          if (target) target.developerReply = text;
+        });
+        showToast(text ? (bn ? 'রিপ্লাই সেভ হয়েছে!' : 'Reply saved!') : (bn ? 'রিপ্লাই মুছে ফেলা হয়েছে।' : 'Reply cleared.'));
+        render();
+      } catch (err) {
+        showToast(err.message || (bn ? 'রিপ্লাই সেভ করা যায়নি।' : 'Could not save reply.'), 4000);
+      }
+    });
+  });
+}
+
 function renderDevMySubsTab(body) {
+  if (state.devEditingPkg) return renderDevAppEditor(body);
   const bn = state.lang === 'bn';
   const L = t(state.lang);
   const analyticsHtml = (state.myApps?.length || state.profile) ? renderDevAnalyticsBlock(bn) : '';
-  const myAppsSorted = [...(state.myApps || [])].sort((a, b) => {
+  const allMyApps = [...(state.myApps || [])].sort((a, b) => {
     const order = { published: 0, hidden: 1, banned: 2 };
     return (order[a.status] ?? 9) - (order[b.status] ?? 9);
   });
-  const livePkgSet = new Set(myAppsSorted.filter((a) => a.status === 'published').map((a) => a.packageName));
+  const liveCount = allMyApps.filter((a) => a.status === 'published').length;
+  const hiddenCount = allMyApps.filter((a) => a.status === 'hidden').length;
+  const bannedCount = allMyApps.filter((a) => a.status === 'banned').length;
+  const livePkgSet = new Set(allMyApps.filter((a) => a.status === 'published').map((a) => a.packageName));
 
-  const myAppsHtml = myAppsSorted.length > 0 ? `<div class="panel" style="margin-bottom:16px;">
-    <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'আমার আপলোড করা অ্যাপসমূহ' : 'My Uploaded Apps'}</h2>
-    <p style="margin:0 0 10px;font-size:0.82rem;color:var(--ink-muted);">
-      ${bn
-        ? 'আপনি যেকোনো অ্যাপ স্টোর থেকে সাময়িকভাবে হাইড/আনহাইড করতে পারেন। ডিলিট বাটনে ক্লিক করলে ৩০ সেকেন্ড কাউন্টডাউন শেষে স্থায়ীভাবে মুছে যাবে।'
-        : 'You can temporarily hide or unhide your apps from the store. Clicking Delete starts a 30-second countdown before permanent removal.'}
-    </p>
-    ${myAppsSorted.map((a) => {
-      const isPub = a.status === 'published';
-      const isHidden = a.status === 'hidden';
-      const isBanned = a.status === 'banned';
-      const stCls = isPub ? 'status-published' : (isHidden ? 'status-hidden' : 'status-banned');
-      const stLbl = isPub
-        ? (bn ? 'লাইভ (প্রকাশিত)' : 'LIVE')
-        : isHidden
-          ? (bn ? 'হাইড করা আছে' : 'HIDDEN')
-          : (bn ? 'স্থগিত (Banned)' : 'BANNED');
-      return `<div class="list-row">
-        <div class="list-row-meta">
-          <div style="font-weight:700;">${esc(a.title || a.packageName)} <span class="mono" style="font-weight:400;color:var(--ink-muted);">v${esc(a.version || '1.0.0')}</span></div>
-          <div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${esc(a.packageName)} · ${(Number(a.downloadCount || 0)).toLocaleString()} ${bn ? 'ডাউনলোড' : 'downloads'}</div>
-          <div style="font-size:0.82rem;margin-top:4px;"><span class="${stCls}">${esc(stLbl)}</span></div>
-        </div>
-        <div class="list-row-actions">
-          ${isPub ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">${bn ? 'দেখুন' : 'View Live'}</a>` : ''}
-          ${!isBanned ? `<button type="button" class="btn btn-outline btn-sm" data-dev-toggle-hide="${esc(a.packageName)}">${isPub ? (bn ? 'হাইড করুন' : 'Hide') : (bn ? 'পাবলিশ করুন' : 'Unhide')}</button>` : ''}
-          ${!isBanned ? `<button type="button" class="btn btn-danger-outline btn-sm" data-dev-del-app="${esc(a.packageName)}">${bn ? 'ডিলিট' : 'Delete'}</button>` : `<span style="font-size:0.78rem;color:var(--danger);align-self:center;">${bn ? 'অ্যাডমিন কর্তৃক স্থগিত' : 'Suspended by admin'}</span>`}
-        </div>
-      </div>`;
-    }).join('')}
+  const q = String(state.myAppsQuery || '').trim().toLowerCase();
+  const filteredApps = allMyApps.filter((a) => {
+    if (state.myAppsFilter !== 'all' && a.status !== state.myAppsFilter) return false;
+    if (q && !`${a.title || ''} ${a.packageName || ''} ${a.category || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const revCountByPkg = new Map();
+  const unrepliedByPkg = new Map();
+  for (const r of (state.myReviews || [])) {
+    revCountByPkg.set(r.packageName, (revCountByPkg.get(r.packageName) || 0) + 1);
+    if (!String(r.developerReply || '').trim()) {
+      unrepliedByPkg.set(r.packageName, (unrepliedByPkg.get(r.packageName) || 0) + 1);
+    }
+  }
+
+  const myAppsHtml = allMyApps.length > 0 ? `<div class="panel" style="margin-bottom:16px;">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+      <div>
+        <h2 style="margin:0;font-size:1.15rem;">${bn ? 'অ্যাপ ম্যানেজমেন্ট' : 'App Management'}</h2>
+        <p style="margin:2px 0 0;font-size:0.82rem;color:var(--ink-muted);">
+          ${bn
+            ? 'তথ্য এডিট, নতুন APK আপডেট, রিভিউ রিপ্লাই, হাইড/আনহাইড বা ৩০ সেকেন্ড কাউন্টডাউন সহ ডিলিট করুন।'
+            : 'Edit details, publish updates, reply to reviews, hide/unhide, or delete with a 30s countdown.'}
+        </p>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="dev-new-app-cta">${bn ? '+ নতুন অ্যাপ' : '+ New App'}</button>
+    </div>
+
+    <div class="dev-toolbar" style="margin-bottom:12px;">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        ${[
+          { k: 'all', l: bn ? `সব (${allMyApps.length})` : `All (${allMyApps.length})` },
+          { k: 'published', l: bn ? `লাইভ (${liveCount})` : `Live (${liveCount})` },
+          { k: 'hidden', l: bn ? `হাইড (${hiddenCount})` : `Hidden (${hiddenCount})` },
+          ...(bannedCount ? [{ k: 'banned', l: bn ? `স্থগিত (${bannedCount})` : `Banned (${bannedCount})` }] : []),
+        ].map((f) => `<button type="button" class="sort-btn ${state.myAppsFilter === f.k ? 'active' : ''}" data-myf="${f.k}">${esc(f.l)}</button>`).join('')}
+      </div>
+      ${allMyApps.length > 2 ? `<input class="input" id="dev-apps-search" value="${esc(state.myAppsQuery)}" placeholder="${bn ? 'অ্যাপ খুঁজুন...' : 'Search apps...'}" style="max-width:220px;padding:7px 10px;font-size:0.84rem;" />` : ''}
+    </div>
+
+    ${filteredApps.length === 0 ? `<p style="margin:8px 0 0;color:var(--ink-muted);font-size:0.86rem;">${bn ? 'এই ফিল্টারে কোনো অ্যাপ পাওয়া যায়নি।' : 'No apps match this filter.'}</p>` : `
+      <div class="dev-app-grid">
+        ${filteredApps.map((a) => {
+          const isPub = a.status === 'published';
+          const isHidden = a.status === 'hidden';
+          const isBanned = a.status === 'banned';
+          const chipCls = isPub ? 'chip-live' : (isHidden ? 'chip-hidden' : 'chip-banned');
+          const stLbl = isPub
+            ? (bn ? 'লাইভ' : 'Live')
+            : isHidden
+              ? (bn ? 'হাইড' : 'Hidden')
+              : (bn ? 'স্থগিত' : 'Banned');
+          const iconSrc = devAppIconSrc(a);
+          const initial = String(a.title || a.packageName || 'A').charAt(0).toUpperCase();
+          const rc = revCountByPkg.get(a.packageName) || 0;
+          const uc = unrepliedByPkg.get(a.packageName) || 0;
+          return `<article class="dev-app-card">
+            <div class="dev-app-card-head">
+              <div class="dev-app-icon">
+                ${iconSrc ? `<img src="${esc(iconSrc)}" alt="" loading="lazy" onerror="this.remove();" />` : ''}
+                <span>${esc(initial)}</span>
+              </div>
+              <div class="dev-app-info">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div class="dev-app-title">${esc(a.title || a.packageName)}</div>
+                  <span class="dev-chip ${chipCls}">${esc(stLbl)}</span>
+                </div>
+                <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.packageName)}</div>
+                <div class="dev-app-stats">
+                  <span>v${esc(a.version || '1.0.0')}</span>
+                  <span>·</span>
+                  <span>${Number(a.downloadCount || 0).toLocaleString()} ${bn ? 'ডাউনলোড' : 'dl'}</span>
+                  ${Number(a.ratingCount || 0) > 0 ? `<span>·</span><span>★ ${Number(a.ratingAvg || 0).toFixed(1)}</span>` : ''}
+                  ${rc > 0 ? `<span>·</span><span>${rc} ${bn ? 'রিভিউ' : 'rev'}${uc ? ` (${uc})` : ''}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="dev-app-actions">
+              ${!isBanned ? `<button type="button" class="btn btn-primary btn-sm" data-dev-edit-app="${esc(a.packageName)}">${bn ? 'এডিট' : 'Edit'}</button>` : ''}
+              ${!isBanned ? `<button type="button" class="btn btn-outline btn-sm" data-dev-upd-apk="${esc(a.packageName)}">${bn ? 'আপডেট APK' : 'Update APK'}</button>` : ''}
+              <button type="button" class="btn btn-outline btn-sm" data-dev-app-revs="${esc(a.packageName)}">${bn ? `রিভিউ${uc ? ` (${uc})` : ''}` : `Reviews${uc ? ` (${uc})` : ''}`}</button>
+              ${isPub ? `<a class="btn btn-outline btn-sm" href="${BASE}/apk/${encodeURIComponent(a.packageName)}" target="_blank">${bn ? 'দেখুন' : 'View'}</a>` : ''}
+              ${!isBanned ? `<button type="button" class="btn btn-outline btn-sm" data-dev-toggle-hide="${esc(a.packageName)}">${isPub ? (bn ? 'হাইড' : 'Hide') : (bn ? 'আনহাইড' : 'Unhide')}</button>` : ''}
+              ${!isBanned ? `<button type="button" class="btn btn-danger-outline btn-sm" data-dev-del-app="${esc(a.packageName)}">${bn ? 'ডিলিট' : 'Delete'}</button>` : `<span style="font-size:0.78rem;color:var(--danger);align-self:center;">${bn ? 'অ্যাডমিন কর্তৃক স্থগিত' : 'Suspended by admin'}</span>`}
+            </div>
+          </article>`;
+        }).join('')}
+      </div>
+    `}
   </div>` : '';
 
-  if (state.mySubs.length === 0 && myAppsSorted.length === 0) {
+  if (state.mySubs.length === 0 && allMyApps.length === 0) {
     body.innerHTML = `${analyticsHtml}<div class="empty-state">
       <h3 style="margin:0 0 6px;">${bn ? 'এখনো কোনো অ্যাপ সাবমিট করেননি' : 'No submissions yet'}</h3>
       <p style="margin:0 0 14px;color:var(--ink-muted);">${bn ? 'আপনার প্রথম Android APK সাবমিট করুন।' : 'Submit your first Android APK for review.'}</p>
       <button type="button" class="btn btn-primary btn-sm" id="go-submit-btn">${esc(L.submitNewBtn)}</button>
     </div>`;
-    document.getElementById('go-submit-btn')?.addEventListener('click', () => { state.tab = 'submit'; render(); });
+    document.getElementById('go-submit-btn')?.addEventListener('click', () => { state.subType = 'new'; switchTab('submit'); });
     return;
   }
 
@@ -897,6 +1343,49 @@ function renderDevMySubsTab(body) {
 
   body.innerHTML = `${analyticsHtml}${myAppsHtml}${subsHtml}`;
 
+  document.getElementById('dev-new-app-cta')?.addEventListener('click', () => {
+    state.subType = 'new';
+    state.pendingUpdatePkg = '';
+    switchTab('submit');
+  });
+  body.querySelectorAll('[data-myf]').forEach((b) => {
+    b.addEventListener('click', () => { state.myAppsFilter = b.dataset.myf; render(); });
+  });
+  document.getElementById('dev-apps-search')?.addEventListener('input', (e) => {
+    state.myAppsQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const el = document.getElementById('dev-apps-search');
+    if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch {} }
+  });
+  body.querySelectorAll('[data-dev-edit-app]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pkg = btn.dataset.devEditApp;
+      state.devEditingPkg = pkg;
+      state.devEditIcon = null;
+      state.devEditOg = null;
+      state.devEditShots = [];
+      state.devEditExistingMedia = [];
+      try {
+        state.devEditExistingMedia = await listAppMedia(pkg);
+      } catch {}
+      render();
+    });
+  });
+  body.querySelectorAll('[data-dev-upd-apk]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.pendingUpdatePkg = btn.dataset.devUpdApk;
+      state.subType = 'update';
+      switchTab('submit');
+    });
+  });
+  body.querySelectorAll('[data-dev-app-revs]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.reviewAppFilter = btn.dataset.devAppRevs;
+      state.reviewStatusFilter = 'all';
+      switchTab('reviews');
+    });
+  });
   body.querySelectorAll('[data-dev-toggle-hide]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const pkg = btn.dataset.devToggleHide;
@@ -923,7 +1412,6 @@ function renderDevMySubsTab(body) {
       }
     });
   });
-
   body.querySelectorAll('[data-dev-del-app]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const pkg = btn.dataset.devDelApp;
@@ -932,7 +1420,6 @@ function renderDevMySubsTab(body) {
       openDeleteAppCountdownModal(app);
     });
   });
-
   body.querySelectorAll('[data-del-mysub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm(bn ? 'এই সাবমিশনটি মুছবেন?' : 'Delete this pending submission?')) return;
@@ -1317,7 +1804,9 @@ function renderDevSubmitTab(body) {
   }
 
   const draft = loadSubmitDraft();
-  if (draft) {
+  if (state.pendingUpdatePkg) {
+    state.subType = 'update';
+  } else if (draft) {
     if (draft.subType === 'update' || draft.subType === 'new') state.subType = draft.subType;
     if (!state.subIcon && draft.subIcon?.dataUrl) state.subIcon = draft.subIcon;
     if (!state.subOg && draft.subOg?.dataUrl) state.subOg = draft.subOg;
@@ -1566,6 +2055,16 @@ function renderDevSubmitTab(body) {
     document.getElementById('og-prev-desc').textContent = app.shortDesc || '';
     collectAndSaveDraft();
   });
+
+  if (state.pendingUpdatePkg) {
+    const targetPkg = state.pendingUpdatePkg;
+    state.pendingUpdatePkg = '';
+    const sel = document.getElementById('pick-my-app');
+    if (sel) {
+      sel.value = targetPkg;
+      sel.dispatchEvent(new Event('change'));
+    }
+  }
 
   document.getElementById('sf-title')?.addEventListener('input', (e) => {
     document.getElementById('og-prev-title').textContent = `${e.target.value || 'App Name'} — App Store`;

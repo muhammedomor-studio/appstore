@@ -367,13 +367,24 @@ test('allows owner to hide/unhide/delete own non-banned app, blocks others and b
   // Owner can hide & unhide non-banned app (status + updatedAt only)
   await assertSucceeds(aliceDb.doc('apps/com.alice.live').update({ status: 'hidden', updatedAt: new Date() }));
   await assertSucceeds(aliceDb.doc('apps/com.alice.live').update({ status: 'published', updatedAt: new Date() }));
-  // Owner cannot tamper with other fields
+  // Owner can edit safe metadata fields
+  await assertSucceeds(aliceDb.doc('apps/com.alice.live').update({
+    title: 'Alice Live Updated',
+    shortDesc: 'Updated short description',
+    changelog: 'Fixed UI layout',
+    offline: true,
+    updatedAt: new Date(),
+  }));
+  // Owner cannot tamper with protected fields (downloadCount, version, downloadUrl)
   await assertFails(aliceDb.doc('apps/com.alice.live').update({ status: 'hidden', downloadCount: 999, updatedAt: new Date() }));
+  await assertFails(aliceDb.doc('apps/com.alice.live').update({ version: '9.9.9', updatedAt: new Date() }));
+  await assertFails(aliceDb.doc('apps/com.alice.live').update({ downloadUrl: 'https://evil.example/a.apk', updatedAt: new Date() }));
   // Owner cannot unhide or delete banned app
   await assertFails(aliceDb.doc('apps/com.alice.banned').update({ status: 'published', updatedAt: new Date() }));
   await assertFails(aliceDb.doc('apps/com.alice.banned').delete());
-  // Non-owner cannot hide or delete Alice app
+  // Non-owner cannot hide, edit, or delete Alice app
   await assertFails(bobDb.doc('apps/com.alice.live').update({ status: 'hidden', updatedAt: new Date() }));
+  await assertFails(bobDb.doc('apps/com.alice.live').update({ title: 'Hijack', updatedAt: new Date() }));
   await assertFails(bobDb.doc('apps/com.alice.live').delete());
   // Owner can delete own non-banned app
   await assertSucceeds(aliceDb.doc('apps/com.alice.live').delete());

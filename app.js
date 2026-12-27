@@ -922,10 +922,21 @@ async function renderAppDetail(pkg) {
   }
 
   setDocumentTitle(`${app.title} APK v${app.version} — ${state.store.name}`, app.shortDesc);
-  const hasWorker = Boolean(String(state.store.workerBaseUrl || '').trim());
+  const workerBaseInit = String(state.store.workerBaseUrl || '').trim().replace(/\/+$/, '');
+  const fetchLiveWorkerCount = async () => {
+    if (!workerBaseInit) return Number(app.downloadCount || 0);
+    try {
+      const sr = await fetch(`${workerBaseInit}/stats/app/${encodeURIComponent(app.packageName)}`, { cache: 'no-store' });
+      if (sr.ok) {
+        const sd = await sr.json();
+        return Math.max(Number(app.downloadCount || 0), Number(sd.downloadCount || 0));
+      }
+    } catch {}
+    return Number(app.downloadCount || 0);
+  };
   const [media, dlCount, reviews, oldVersions] = await Promise.all([
     ensureAppMedia(app.packageName),
-    hasWorker ? Promise.resolve(Number(app.downloadCount || 0)) : ensureDlCount(app.packageName, app.downloadCount),
+    workerBaseInit ? fetchLiveWorkerCount() : ensureDlCount(app.packageName, app.downloadCount),
     listReviews(app.packageName),
     listAppVersions(app.packageName),
   ]);
@@ -1167,6 +1178,28 @@ async function renderAppDetail(pkg) {
         },
       });
       btn.disabled = false;
+      const prevCount = Number(app.downloadCount || 0);
+      const pollLiveCount = (delays) => {
+        if (!workerBase) return;
+        delays.forEach((ms) => {
+          setTimeout(async () => {
+            try {
+              const sr = await fetch(`${workerBase}/stats/app/${encodeURIComponent(app.packageName)}`, { cache: 'no-store' });
+              if (sr.ok) {
+                const sd = await sr.json();
+                const cnt = Number(sd.downloadCount || 0);
+                if (cnt >= prevCount && cnt > 0) {
+                  app.downloadCount = cnt;
+                  state.dlCountCache.set(app.packageName, cnt);
+                  const cntEl = document.getElementById('live-dl-count');
+                  if (cntEl) cntEl.textContent = formatNum(cnt);
+                }
+              }
+            } catch {}
+          }, ms);
+        });
+      };
+
       if (res.mode === 'error') {
         slot.innerHTML = `<div class="notice notice-warn" style="margin-top:10px;">${
           state.lang === 'bn'
@@ -1179,25 +1212,20 @@ async function renderAppDetail(pkg) {
             ? `ডাউনলোড ব্রাউজারে শুরু হয়েছে (${esc(app.size || 'বড় APK')}) — নোটিফিকেশন বারে অগ্রগতি দেখুন।`
             : `Download started in your browser (${esc(app.size || 'Large APK')}) — check your notifications.`
         }</div>`;
+        // Refresh download count once the native download completes (and when user returns to tab)
+        pollLiveCount([4000, 12000, 30000]);
+        const onVis = () => {
+          if (document.visibilityState === 'visible') {
+            pollLiveCount([600, 2500]);
+            document.removeEventListener('visibilitychange', onVis);
+          }
+        };
+        document.addEventListener('visibilitychange', onVis);
       } else if (res.mode === 'tracked' && res.bytes > 0) {
         markSavedAppUpdated(app.packageName, app.version);
         slot.innerHTML = `<div class="notice notice-ok" style="margin-top:10px;">${esc(L.downloadDone)} (${formatBytes(res.bytes)})</div>`;
         if (workerBase) {
-          setTimeout(async () => {
-            try {
-              const sr = await fetch(`${workerBase}/stats/app/${encodeURIComponent(app.packageName)}`);
-              if (sr.ok) {
-                const sd = await sr.json();
-                const cnt = Number(sd.downloadCount || 0);
-                if (cnt > 0) {
-                  app.downloadCount = cnt;
-                  state.dlCountCache.set(app.packageName, cnt);
-                  const cntEl = document.getElementById('live-dl-count');
-                  if (cntEl) cntEl.textContent = formatNum(cnt);
-                }
-              }
-            } catch {}
-          }, 900);
+          pollLiveCount([1200, 3200, 6500]);
         } else {
           const newCount = await getCompletedDownloadCount(app.packageName);
           state.dlCountCache.set(app.packageName, Math.max(newCount, app.downloadCount));
