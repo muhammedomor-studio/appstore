@@ -1,1 +1,102 @@
-[]
+[
+  {
+    "developerId": "annaem",
+    "displayName": "Abu Naem",
+    "bio": "Assalamualaikum",
+    "website": "",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocKYqgMTgmK91dpNAzhdcxeuYxryyIbcJCC84ws8KNYkDZXfRg=s96-c",
+    "hasAvatar": true,
+    "hasCover": true,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": false,
+    "updatedAt": "2026-12-26T18:49:44.968Z"
+  },
+  {
+    "developerId": "rofiq",
+    "displayName": "MD Fahim",
+    "bio": "",
+    "website": "",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocJ1guAX3Qc-nMv22PFbZiP-KCHw8Pk6nrDqfaQ3tVthTjiuSw=s96-c",
+    "hasAvatar": true,
+    "hasCover": false,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": false,
+    "updatedAt": "2026-12-28T02:39:24.233Z"
+  },
+  {
+    "developerId": "dev_abdullah",
+    "displayName": "Dev Abdullah",
+    "bio": "🚀 𝑫𝒆𝒗 𝑨𝒃𝒅𝒖𝒍𝒍𝒂𝒉\n\n🌐 Your Vision, Our Innovation.\n\nআপনার স্বপ্নের ডিজিটাল প্রজেক্ট বাস্তবায়নে আমরা আছি আপনার পাশে।\n\nআমরা আধুনিক প্রযুক্তি ও সৃজনশীলতার মাধ্যমে তৈরি করি মানসম্মত ডিজিটাল সলিউশন।\n\n💻 OUR SERVICES • Android App Development • Professiona",
+    "website": "https://encodio.kesug.com",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocJvo7kQ43ixnhpfHc5pQ8imumwU1gHCqEC9eR_rPN2kYB6kKW8=s96-c",
+    "hasAvatar": true,
+    "hasCover": false,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": true,
+    "updatedAt": "2026-12-26T16:21:46.122Z"
+  },
+  {
+    "developerId": "junayed_dev",
+    "displayName": "MD JUNAYED",
+    "bio": "",
+    "website": "",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocKmWsO6PSuF4w0Ls9Q-R751kcOpRgmVlY2rN20iZMSEbhvCs2M=s96-c",
+    "hasAvatar": true,
+    "hasCover": false,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": true,
+    "updatedAt": "2026-12-26T15:36:05.945Z"
+  },
+  {
+    "developerId": "muhammedomor",
+    "displayName": "Muhammed Omor",
+    "bio": "",
+    "website": "https://omor.is-a.dev",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocLKR4mbJuKTwIwFYpYhv23DrrJl1fNfkBoJeQ-RUPV5v-C8nwXmcQ=s96-c",
+    "hasAvatar": true,
+    "hasCover": true,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": true,
+    "updatedAt": "2026-12-27T09:45:31.860Z"
+  }
+]
