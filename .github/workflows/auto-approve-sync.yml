@@ -18,7 +18,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Check FIREBASE_SERVICE_ACCOUNT_JSON secret
         id: sec
@@ -34,7 +34,7 @@ jobs:
 
       - name: Install firebase-admin temporarily
         if: steps.sec.outputs.configured == 'true'
-        run: npm install --no-save firebase-admin
+        run: npm install --no-save firebase-admin@14
 
       - name: Run auto-approve, release publish/delete & export static JSON
         if: steps.sec.outputs.configured == 'true'
