@@ -824,6 +824,7 @@ export async function saveDeveloperProfile({ user, developerId, displayName, bio
         socialLinks: cleanSocial,
         telegramUsername: tgFormatted,
         telegramLinked: false,
+        followerCount: 0,
         verified: false,
         banned: false,
         createdAt: serverTimestamp(),

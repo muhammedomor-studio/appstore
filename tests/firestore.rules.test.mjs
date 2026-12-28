@@ -390,3 +390,131 @@ test('allows owner to hide/unhide/delete own non-banned app, blocks others and b
   await assertSucceeds(aliceDb.doc('apps/com.alice.live').delete());
 });
 
+test('allows developer to follow and unfollow another developer even when followerCount is missing', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const now = new Date();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('developers/uid_alice').set({
+      uid: 'uid_alice',
+      developerId: 'alice',
+      displayName: 'Alice',
+      verified: false,
+      banned: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const bobDb = testEnv.authenticatedContext('uid_bob', { email: 'bob@example.com', email_verified: true }).firestore();
+
+  // Updating followerCount without creating follower doc must fail
+  await assertFails(
+    bobDb.doc('developers/uid_alice').update({ followerCount: 1, updatedAt: new Date() })
+  );
+
+  // Atomic follow batch succeeds even though alice doc had no followerCount field
+  const followBatch = bobDb.batch();
+  followBatch.set(bobDb.doc('developers/uid_alice/followers/uid_bob'), {
+    followerUid: 'uid_bob',
+    devUid: 'uid_alice',
+    createdAt: new Date(),
+  });
+  followBatch.update(bobDb.doc('developers/uid_alice'), {
+    followerCount: 1,
+    updatedAt: new Date(),
+  });
+  await assertSucceeds(followBatch.commit());
+
+  // Atomic unfollow batch succeeds and decrements followerCount back to 0
+  const unfollowBatch = bobDb.batch();
+  unfollowBatch.delete(bobDb.doc('developers/uid_alice/followers/uid_bob'));
+  unfollowBatch.update(bobDb.doc('developers/uid_alice'), {
+    followerCount: 0,
+    updatedAt: new Date(),
+  });
+  await assertSucceeds(unfollowBatch.commit());
+});
+
+test('allows developer without banned field to submit new app and update own app with short description', async (t) => {
+  if (skipIfUnavailable(t)) return;
+  const now = new Date();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('developers/uid_alice').set({
+      uid: 'uid_alice',
+      developerId: 'alice',
+      displayName: 'Alice',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.doc('apps/com.alice.legacy').set({
+      packageName: 'com.alice.legacy',
+      ownerId: 'uid_alice',
+      developerId: 'alice',
+      developerName: 'Alice',
+      title: 'A',
+      shortDesc: 'Short',
+      category: 'Tools',
+      version: '1.0.0',
+      downloadUrl: 'https://example.com/a.apk',
+      status: 'published',
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext('uid_alice', { email: 'alice@example.com', email_verified: true }).firestore();
+
+  // New app submission succeeds even without banned field on developer doc
+  await assertSucceeds(
+    aliceDb.doc('submissions/sub_new_1').set({
+      submissionId: 'sub_new_1',
+      ownerId: 'uid_alice',
+      developerId: 'alice',
+      developerName: 'Alice',
+      submissionType: 'new',
+      packageName: 'com.alice.brandnew',
+      title: 'Brand New',
+      shortDesc: 'A clean brand new Android app.',
+      category: 'Tools',
+      version: '1.0.0',
+      downloadUrl: 'https://example.com/new.apk',
+      releaseId: 0,
+      releaseTag: '',
+      status: 'pending',
+      flaggedReason: '',
+      adminNote: '',
+      termsAccepted: true,
+      publishAfterMs: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+  );
+
+  // Update submission succeeds even if legacy app has 1-char title and <10-char shortDesc
+  await assertSucceeds(
+    aliceDb.doc('submissions/sub_upd_1').set({
+      submissionId: 'sub_upd_1',
+      ownerId: 'uid_alice',
+      developerId: 'alice',
+      developerName: 'Alice',
+      submissionType: 'update',
+      packageName: 'com.alice.legacy',
+      title: 'A',
+      shortDesc: 'Short',
+      category: 'Tools',
+      version: '1.0.1',
+      downloadUrl: 'https://example.com/a-v101.apk',
+      releaseId: 0,
+      releaseTag: '',
+      status: 'pending',
+      flaggedReason: '',
+      adminNote: '',
+      termsAccepted: true,
+      publishAfterMs: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+  );
+});

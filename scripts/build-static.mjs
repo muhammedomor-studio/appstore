@@ -211,7 +211,7 @@ function ogShell({ title, desc, pageUrl, ogImg, ogWidth = 1200, ogHeight = 630, 
       <span>Settings</span>
     </a>
   </nav>
-  <script type="module" src="/appstore/app.js?v=17"></script>
+  <script type="module" src="/appstore/app.js?v=18"></script>
 </body>
 </html>
 `;

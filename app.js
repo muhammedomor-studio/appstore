@@ -18,7 +18,7 @@ import {
   getCompletedDownloadCount, downloadApkWithTracking,
   listReviews, saveReview, replyToReview, voteReviewHelpful, deleteReview,
   submitReport, submitFeedback, notifyWorker,
-} from '/appstore/firebase-client.js?v=15';
+} from '/appstore/firebase-client.js?v=16';
 
 const SAVED_KEY = 'miniappstorebd_saved';
 const VOTED_KEY = 'miniappstorebd_voted_reviews';
@@ -2024,7 +2024,7 @@ async function init() {
     state.myRating = 0;
     renderAuthSlot();
     const route = parseRoute();
-    if (route.view === 'apk' || route.view === 'settings' || state.store.maintenanceMode) renderRoute();
+    if (route.view === 'apk' || route.view === 'dev' || route.view === 'settings' || state.store.maintenanceMode) renderRoute();
     if (u?.uid) {
       try {
         const dp = await getDeveloperProfile(u.uid);

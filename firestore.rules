@@ -252,8 +252,9 @@ service cloud.firestore {
         && data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 60
         && (!('submissionType' in data) || (data.submissionType is string && data.submissionType in ['new', 'update']))
         && isValidPkg(data.packageName)
-        && data.title is string && data.title.size() >= 2 && data.title.size() <= 80
-        && data.shortDesc is string && data.shortDesc.size() >= 10 && data.shortDesc.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.shortDesc is string && data.shortDesc.size() <= 160
+        && ((('submissionType' in data) && data.submissionType == 'update') || data.shortDesc.size() >= 10)
         && (!('fullDesc' in data) || (data.fullDesc is string && data.fullDesc.size() <= 4000))
         && (!('category' in data) || (data.category is string && data.category.size() <= 40))
         && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
@@ -407,7 +408,7 @@ service cloud.firestore {
       allow update: if isValidPkg(packageName) && (
         (isAdmin() && isValidPublishedApp(incoming(), packageName) && incoming().updatedAt == request.time) ||
         (isVerified()
-          && existing().ownerId == request.auth.uid
+          && ('ownerId' in existing()) && existing().ownerId == request.auth.uid
           && existing().status in ['published', 'hidden']
           && incoming().status in ['published', 'hidden']
           && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -431,7 +432,7 @@ service cloud.firestore {
       );
       allow delete: if isValidPkg(packageName) && (
         isAdmin() ||
-        (isVerified() && existing().ownerId == request.auth.uid && existing().status in ['published', 'hidden'])
+        (isVerified() && ('ownerId' in existing()) && existing().ownerId == request.auth.uid && existing().status in ['published', 'hidden'])
       );
 
       match /media/{mediaId} {
@@ -568,13 +569,13 @@ service cloud.firestore {
           ) ||
           (isVerified()
             && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])
-            && incoming().followerCount == (existing().followerCount is int ? existing().followerCount : 0) + 1
+            && incoming().followerCount == (('followerCount' in existing() && existing().followerCount is int) ? existing().followerCount : 0) + 1
             && !exists(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
             && existsAfter(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
           ) ||
           (isVerified()
             && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])
-            && (existing().followerCount is int && existing().followerCount > 0)
+            && ('followerCount' in existing() && existing().followerCount is int && existing().followerCount > 0)
             && incoming().followerCount == existing().followerCount - 1
             && exists(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
             && !existsAfter(/databases/$(database)/documents/developers/$(uid)/followers/$(request.auth.uid))
@@ -639,7 +640,10 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/banned_packages/$(incoming().packageName))
         && (
           !exists(/databases/$(database)/documents/apps/$(incoming().packageName))
-          || get(/databases/$(database)/documents/apps/$(incoming().packageName)).data.ownerId == request.auth.uid
+          || (
+            ('ownerId' in get(/databases/$(database)/documents/apps/$(incoming().packageName)).data)
+            && get(/databases/$(database)/documents/apps/$(incoming().packageName)).data.ownerId == request.auth.uid
+          )
         )
         && (
           !('releaseId' in incoming())
@@ -661,7 +665,10 @@ service cloud.firestore {
           )
         )
         && exists(/databases/$(database)/documents/developers/$(request.auth.uid))
-        && get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.banned != true;
+        && (
+          !('banned' in get(/databases/$(database)/documents/developers/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/developers/$(request.auth.uid)).data.banned != true
+        );
       allow update: if isValidId(submissionId)
         && isValidSubmission(incoming(), submissionId)
         && incoming().submissionId == existing().submissionId

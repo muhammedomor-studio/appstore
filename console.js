@@ -23,7 +23,7 @@ import {
   listReviewsForPackages, replyToReview, listAllReviewsAdmin, deleteReview,
   listReportsAdmin, updateReportStatus, deleteReport,
   submitFeedback, listMyFeedback, listAllFeedbackAdmin, updateFeedbackAdmin, deleteFeedback,
-} from '/appstore/firebase-client.js?v=15';
+} from '/appstore/firebase-client.js?v=16';
 
 const BASE = '/appstore';
 
@@ -82,6 +82,7 @@ const state = {
   subApkFile: null,
   tgLinkInfo: null,
   subType: 'new',
+  subUpdateShowInfo: false,
   profAvatar: undefined,
   profCover: undefined,
   // Admin edit app
@@ -975,6 +976,7 @@ function renderDevAppEditor(body) {
   document.getElementById('dev-edit-update-apk')?.addEventListener('click', () => {
     state.pendingUpdatePkg = existing.packageName;
     state.subType = 'update';
+    state.subUpdateShowInfo = false;
     state.devEditingPkg = null;
     switchTab('submit');
   });
@@ -1376,6 +1378,7 @@ function renderDevMySubsTab(body) {
     btn.addEventListener('click', () => {
       state.pendingUpdatePkg = btn.dataset.devUpdApk;
       state.subType = 'update';
+      state.subUpdateShowInfo = false;
       switchTab('submit');
     });
   });
@@ -1817,6 +1820,8 @@ function renderDevSubmitTab(body) {
     draft.iconUrl || draft.ogUrl || draft.subIcon || draft.subOg || (draft.subShots && draft.subShots.length)
   ));
 
+  const isUpdate = state.subType === 'update';
+  const showInfo = !isUpdate || Boolean(state.subUpdateShowInfo);
   const cats = getCategories();
   body.innerHTML = `<div class="panel">
     <h2 style="margin:0 0 8px;font-size:1.15rem;">${bn ? 'নতুন অ্যাপ বা আপডেট সাবমিট করুন' : 'Submit New App or Update'}</h2>
@@ -1832,7 +1837,7 @@ function renderDevSubmitTab(body) {
       <button type="button" class="btn btn-sm ${state.subType === 'update' ? 'btn-primary' : 'btn-outline'}" id="mode-upd">${bn ? 'আপডেট' : 'Update Existing'}</button>
     </div>
 
-    ${state.subType === 'update' && state.myApps.length ? `
+    ${isUpdate && state.myApps.length ? `
       <div class="form-group" style="margin-bottom:12px;">
         <label>${bn ? 'আপনার কোন অ্যাপটি আপডেট করবেন?' : 'Select your app to update'}</label>
         <select class="select" id="pick-my-app">
@@ -1849,89 +1854,128 @@ function renderDevSubmitTab(body) {
           <input class="input mono" id="sf-pkg" required placeholder="com.author.appname" />
         </div>
         <div class="form-group">
-          <label>App Name *</label>
-          <input class="input" id="sf-title" required maxlength="80" />
-        </div>
-        <div class="form-group">
-          <label>Version *</label>
-          <input class="input" id="sf-ver" required maxlength="32" value="1.0.0" />
-        </div>
-        <div class="form-group">
-          <label>Category *</label>
-          <select class="select" id="sf-cat">${cats.map((c) => `<option value="${esc(c)}">${esc(catLabel(c, state.lang))}</option>`).join('')}</select>
-        </div>
-        <div class="form-group full">
-          <label>Short Description * (10–160 chars)</label>
-          <input class="input" id="sf-short" required minlength="10" maxlength="160" />
-        </div>
-        <div class="form-group full">
-          <label>Full Description</label>
-          <textarea class="textarea" id="sf-full" maxlength="4000"></textarea>
-        </div>
-        <div class="form-group full">
-          <label>${bn ? 'সরাসরি APK ফাইল আপলোড করুন (.apk)' : 'Upload APK File Directly (.apk)'}</label>
-          <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
-          <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.workerBaseUrl
-            ? (bn ? 'সর্বোচ্চ ৫০০ MB পর্যন্ত সরাসরি রিজিউমেবল আপলোড (ব্যাকগ্রাউন্ডে আপলোড হয়)। এর বড় APK হলে নিচে সরাসরি https:// লিংক দিন।' : 'Direct resumable upload up to 500 MB (runs in background). For >500 MB, paste a direct https:// link below.')
-            : (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে; আপলোড সার্ভিস চালু না থাকা পর্যন্ত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Selecting an APK auto-fills size & SHA-256; paste a direct https:// link below until direct upload is enabled.')}</span>
-          <div id="sf-apk-progress"></div>
-        </div>
-        <div class="form-group full">
-          <label>${bn ? (state.storeConfig?.workerBaseUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK ডাউনলোড লিংক (https://...) *') : (state.storeConfig?.workerBaseUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
-          <input class="input" id="sf-url" type="url" ${state.storeConfig?.workerBaseUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
-        </div>
-        <div class="form-group">
-          <label>Size (e.g. 12 MB)</label>
-          <input class="input" id="sf-size" maxlength="32" />
-        </div>
-        <div class="form-group">
-          <label>Min Android</label>
-          <input class="input" id="sf-min" maxlength="40" value="Android 7.0+" />
-        </div>
-        <div class="form-group full">
-          <label>SHA-256 Checksum (optional)</label>
-          <input class="input mono" id="sf-sha" maxlength="128" />
-        </div>
-        <div class="form-group full">
-          <label>What's New / Changelog</label>
-          <textarea class="textarea" id="sf-changelog" maxlength="1500" style="min-height:70px;"></textarea>
-        </div>
-        <div class="form-group">
-          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="sf-offline" /> Works offline</label>
-        </div>
-        <div class="form-group">
-          <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="sf-noads" /> No ads</label>
+          <label>${isUpdate ? (bn ? 'নতুন Version *' : 'New Version *') : 'Version *'}</label>
+          <input class="input" id="sf-ver" required maxlength="32" value="${isUpdate ? '' : '1.0.0'}" placeholder="${isUpdate ? (bn ? 'যেমন: 1.0.1' : 'e.g. 1.0.1') : '1.0.0'}" />
         </div>
 
-        <div class="form-group">
-          <label>App Icon (auto-compressed JPEG)</label>
-          <input type="file" class="input" id="sf-icon-file" accept="image/*" />
-          <span class="form-hint" id="sf-icon-hint">${state.subIcon ? `Ready: ${kbLabel(state.subIcon.byteSize)}` : 'Optional (or paste Icon URL below)'}</span>
-          <input class="input" id="sf-icon-url" type="url" placeholder="Or Icon URL https://..." />
-        </div>
-        <div class="form-group">
-          <label>WhatsApp / FB Banner (1200×630 JPEG)</label>
-          <input type="file" class="input" id="sf-og-file" accept="image/*" />
-          <span class="form-hint" id="sf-og-hint">${state.subOg ? `Ready: ${kbLabel(state.subOg.byteSize)}` : 'Auto-compressed low KB'}</span>
-          <input class="input" id="sf-og-url" type="url" placeholder="Or Banner URL https://..." />
-        </div>
-        <div class="form-group full">
-          <label>Screenshots (up to 6, auto-compressed low-KB JPEG)</label>
-          <input type="file" class="input" id="sf-shots-file" accept="image/*" multiple />
-          <div class="shot-admin-grid" id="sf-shots-grid"></div>
-        </div>
+        ${isUpdate ? `
+          <div class="form-group full">
+            <label>${bn ? 'নতুন APK ফাইল আপলোড করুন (.apk)' : 'Upload New APK File (.apk)'}</label>
+            <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
+            <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.workerBaseUrl
+              ? (bn ? 'সর্বোচ্চ ৫০০ MB পর্যন্ত সরাসরি রিজিউমেবল আপলোড (ব্যাকগ্রাউন্ডে আপলোড হয়)। এর বড় APK হলে নিচে সরাসরি https:// লিংক দিন।' : 'Direct resumable upload up to 500 MB (runs in background). For >500 MB, paste a direct https:// link below.')
+              : (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে; আপলোড সার্ভিস চালু না থাকা পর্যন্ত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Selecting an APK auto-fills size & SHA-256; paste a direct https:// link below until direct upload is enabled.')}</span>
+            <div id="sf-apk-progress"></div>
+          </div>
+          <div class="form-group full">
+            <label>${bn ? (state.storeConfig?.workerBaseUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK ডাউনলোড লিংক (https://...) *') : (state.storeConfig?.workerBaseUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
+            <input class="input" id="sf-url" type="url" ${state.storeConfig?.workerBaseUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
+          </div>
+          <div class="form-group">
+            <label>Size (e.g. 12 MB)</label>
+            <input class="input" id="sf-size" maxlength="32" />
+          </div>
+          <div class="form-group">
+            <label>SHA-256 Checksum (optional)</label>
+            <input class="input mono" id="sf-sha" maxlength="128" />
+          </div>
+          <div class="form-group full">
+            <label>${bn ? 'নতুন ভার্সনে কী বদলেছে (Changelog)' : "What's New / Changelog"}</label>
+            <textarea class="textarea" id="sf-changelog" maxlength="1500" style="min-height:70px;"></textarea>
+          </div>
+          <div class="form-group full" style="margin-top:4px;">
+            <button type="button" class="btn btn-outline btn-sm" id="toggle-update-info" aria-expanded="${showInfo ? 'true' : 'false'}" style="width:100%;justify-content:space-between;">
+              <span>${bn
+                ? (showInfo ? 'তথ্য আপডেট বক্স লুকান' : 'অন্যান্য তথ্য আপডেট করতে চান? (নাম, বিবরণ, আইকন, স্ক্রিনশট...)')
+                : (showInfo ? 'Hide app info fields' : 'Want to update app info too? (name, description, icon, screenshots...)')}</span>
+              <span>${showInfo ? '▴' : '▾'}</span>
+            </button>
+          </div>
+        ` : ''}
 
-        <div class="form-group full">
-          <label style="font-size:0.82rem;color:var(--ink-muted);">WhatsApp / Facebook Share Preview</label>
-          <div class="og-preview">
-            <img class="og-preview-img" id="og-prev-img" src="${esc(state.subOg?.dataUrl || '/appstore/assets/default-og.jpg')}" alt="Preview" />
-            <div class="og-preview-body">
-              <div class="og-preview-domain">omor.is-a.dev</div>
-              <div class="og-preview-title" id="og-prev-title">App Name — App Store</div>
-              <div class="og-preview-desc" id="og-prev-desc">Short description appears here...</div>
+        <div id="sf-info-section" class="form-grid" style="${showInfo ? 'grid-column:1 / -1;' : 'display:none;grid-column:1 / -1;'}">
+          <div class="form-group">
+            <label>App Name *</label>
+            <input class="input" id="sf-title" ${showInfo ? 'required' : ''} maxlength="80" />
+          </div>
+          <div class="form-group">
+            <label>Category *</label>
+            <select class="select" id="sf-cat">${cats.map((c) => `<option value="${esc(c)}">${esc(catLabel(c, state.lang))}</option>`).join('')}</select>
+          </div>
+          <div class="form-group full">
+            <label>Short Description * (10–160 chars)</label>
+            <input class="input" id="sf-short" ${showInfo && !isUpdate ? 'required minlength="10"' : ''} maxlength="160" />
+          </div>
+          <div class="form-group full">
+            <label>Full Description</label>
+            <textarea class="textarea" id="sf-full" maxlength="4000"></textarea>
+          </div>
+          <div class="form-group">
+            <label>Min Android</label>
+            <input class="input" id="sf-min" maxlength="40" value="Android 7.0+" />
+          </div>
+          <div class="form-group" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:8px;margin:0;"><input type="checkbox" id="sf-offline" /> Works offline</label>
+            <label style="display:flex;align-items:center;gap:8px;margin:0;"><input type="checkbox" id="sf-noads" /> No ads</label>
+          </div>
+
+          <div class="form-group">
+            <label>App Icon (auto-compressed JPEG)</label>
+            <input type="file" class="input" id="sf-icon-file" accept="image/*" />
+            <span class="form-hint" id="sf-icon-hint">${state.subIcon ? `Ready: ${kbLabel(state.subIcon.byteSize)}` : 'Optional (or paste Icon URL below)'}</span>
+            <input class="input" id="sf-icon-url" type="url" placeholder="Or Icon URL https://..." />
+          </div>
+          <div class="form-group">
+            <label>WhatsApp / FB Banner (1200×630 JPEG)</label>
+            <input type="file" class="input" id="sf-og-file" accept="image/*" />
+            <span class="form-hint" id="sf-og-hint">${state.subOg ? `Ready: ${kbLabel(state.subOg.byteSize)}` : 'Auto-compressed low KB'}</span>
+            <input class="input" id="sf-og-url" type="url" placeholder="Or Banner URL https://..." />
+          </div>
+          <div class="form-group full">
+            <label>Screenshots (up to 6, auto-compressed low-KB JPEG)</label>
+            <input type="file" class="input" id="sf-shots-file" accept="image/*" multiple />
+            <div class="shot-admin-grid" id="sf-shots-grid"></div>
+          </div>
+
+          <div class="form-group full">
+            <label style="font-size:0.82rem;color:var(--ink-muted);">WhatsApp / Facebook Share Preview</label>
+            <div class="og-preview">
+              <img class="og-preview-img" id="og-prev-img" src="${esc(state.subOg?.dataUrl || '/appstore/assets/default-og.jpg')}" alt="Preview" />
+              <div class="og-preview-body">
+                <div class="og-preview-domain">omor.is-a.dev</div>
+                <div class="og-preview-title" id="og-prev-title">App Name — App Store</div>
+                <div class="og-preview-desc" id="og-prev-desc">Short description appears here...</div>
+              </div>
             </div>
           </div>
         </div>
+
+        ${!isUpdate ? `
+          <div class="form-group full">
+            <label>${bn ? 'সরাসরি APK ফাইল আপলোড করুন (.apk)' : 'Upload APK File Directly (.apk)'}</label>
+            <input class="input" id="sf-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
+            <span class="form-hint" id="sf-apk-hint">${state.storeConfig?.workerBaseUrl
+              ? (bn ? 'সর্বোচ্চ ৫০০ MB পর্যন্ত সরাসরি রিজিউমেবল আপলোড (ব্যাকগ্রাউন্ডে আপলোড হয়)। এর বড় APK হলে নিচে সরাসরি https:// লিংক দিন।' : 'Direct resumable upload up to 500 MB (runs in background). For >500 MB, paste a direct https:// link below.')
+              : (bn ? 'ফাইল সিলেক্ট করলে সাইজ ও SHA-256 স্বয়ংক্রিয়ভাবে পূরণ হবে; আপলোড সার্ভিস চালু না থাকা পর্যন্ত নিচে ডাইরেক্ট https:// APK লিংক দিন।' : 'Selecting an APK auto-fills size & SHA-256; paste a direct https:// link below until direct upload is enabled.')}</span>
+            <div id="sf-apk-progress"></div>
+          </div>
+          <div class="form-group full">
+            <label>${bn ? (state.storeConfig?.workerBaseUrl ? 'অথবা APK ডাউনলোড লিংক (ঐচ্ছিক)' : 'APK ডাউনলোড লিংক (https://...) *') : (state.storeConfig?.workerBaseUrl ? 'Or APK Download URL (optional)' : 'APK Download URL (https://...) *')}</label>
+            <input class="input" id="sf-url" type="url" ${state.storeConfig?.workerBaseUrl ? '' : 'required'} maxlength="600" placeholder="https://example.com/app-release.apk" />
+          </div>
+          <div class="form-group">
+            <label>Size (e.g. 12 MB)</label>
+            <input class="input" id="sf-size" maxlength="32" />
+          </div>
+          <div class="form-group">
+            <label>SHA-256 Checksum (optional)</label>
+            <input class="input mono" id="sf-sha" maxlength="128" />
+          </div>
+          <div class="form-group full">
+            <label>What's New / Changelog</label>
+            <textarea class="textarea" id="sf-changelog" maxlength="1500" style="min-height:70px;"></textarea>
+          </div>
+        ` : ''}
 
         <div class="form-group full">
           <label style="display:flex;align-items:flex-start;gap:8px;font-weight:500;">
@@ -1942,7 +1986,7 @@ function renderDevSubmitTab(body) {
       </div>
 
       <div style="margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-        <button type="submit" class="btn btn-primary" id="sub-submit-btn">${bn ? 'রিভিউয়ের জন্য সাবমিট করুন' : 'Submit for Review'}</button>
+        <button type="submit" class="btn btn-primary" id="sub-submit-btn">${isUpdate ? (bn ? 'আপডেট সাবমিট করুন' : 'Submit Update') : (bn ? 'রিভিউয়ের জন্য সাবমিট করুন' : 'Submit for Review')}</button>
         <span class="form-hint" id="draft-saved-hint" style="margin:0;"></span>
       </div>
     </form>
@@ -2038,17 +2082,33 @@ function renderDevSubmitTab(body) {
   window.__masDraftPagehide = collectAndSaveDraft;
   window.addEventListener('pagehide', window.__masDraftPagehide);
 
-  document.getElementById('mode-new')?.addEventListener('click', () => { state.subType = 'new'; collectAndSaveDraft(); render(); });
-  document.getElementById('mode-upd')?.addEventListener('click', () => { state.subType = 'update'; collectAndSaveDraft(); render(); });
+  document.getElementById('mode-new')?.addEventListener('click', () => { state.subType = 'new'; state.subUpdateShowInfo = false; collectAndSaveDraft(); render(); });
+  document.getElementById('mode-upd')?.addEventListener('click', () => { state.subType = 'update'; state.subUpdateShowInfo = false; collectAndSaveDraft(); render(); });
+  document.getElementById('toggle-update-info')?.addEventListener('click', (e) => {
+    state.subUpdateShowInfo = !state.subUpdateShowInfo;
+    const section = document.getElementById('sf-info-section');
+    const btn = e.currentTarget;
+    if (section) section.style.display = state.subUpdateShowInfo ? '' : 'none';
+    const titleInp = document.getElementById('sf-title');
+    if (titleInp) titleInp.required = Boolean(state.subUpdateShowInfo);
+    btn.setAttribute('aria-expanded', state.subUpdateShowInfo ? 'true' : 'false');
+    btn.innerHTML = `<span>${bn
+      ? (state.subUpdateShowInfo ? 'তথ্য আপডেট বক্স লুকান' : 'অন্যান্য তথ্য আপডেট করতে চান? (নাম, বিবরণ, আইকন, স্ক্রিনশট...)')
+      : (state.subUpdateShowInfo ? 'Hide app info fields' : 'Want to update app info too? (name, description, icon, screenshots...)')}</span><span>${state.subUpdateShowInfo ? '▴' : '▾'}</span>`;
+  });
   document.getElementById('pick-my-app')?.addEventListener('change', (e) => {
     const app = state.myApps.find((a) => a.packageName === e.target.value);
     if (!app) return;
     document.getElementById('sf-pkg').value = app.packageName;
-    document.getElementById('sf-title').value = app.title;
+    const verEl = document.getElementById('sf-ver');
+    if (verEl && !verEl.value.trim()) verEl.placeholder = bn ? `বর্তমান: v${app.version} — নতুন ভার্সন লিখুন` : `Current: v${app.version} — enter new version`;
+    document.getElementById('sf-title').value = app.title || '';
     document.getElementById('sf-cat').value = app.category || 'Utilities';
     document.getElementById('sf-short').value = app.shortDesc || '';
     document.getElementById('sf-full').value = app.fullDesc || '';
     document.getElementById('sf-min').value = app.minAndroid || 'Android 7.0+';
+    document.getElementById('sf-icon-url').value = app.iconUrl || '';
+    document.getElementById('sf-og-url').value = app.ogImageUrl || '';
     document.getElementById('sf-offline').checked = Boolean(app.offline);
     document.getElementById('sf-noads').checked = Boolean(app.noAds);
     document.getElementById('og-prev-title').textContent = `${app.title} — App Store`;
@@ -2189,28 +2249,40 @@ function renderDevSubmitTab(body) {
     if (state.subOg) mediaItems.push({ kind: 'og', ...state.subOg });
     state.subShots.forEach((s) => mediaItems.push({ kind: 'screenshot', ...s }));
 
+    const existingApp = isUpdate ? state.myApps.find((a) => a.packageName === pkg) : null;
+    const rawTitle = document.getElementById('sf-title').value.trim();
+    const rawShort = document.getElementById('sf-short').value.trim();
+    const finalTitle = rawTitle || existingApp?.title || '';
+    const finalShort = rawShort || existingApp?.shortDesc || '';
+    if (!finalTitle) {
+      return showToast(bn ? 'অ্যাপের নাম দিন অথবা তালিকা থেকে আপনার অ্যাপ সিলেক্ট করুন।' : 'Please select your app or enter an app name.');
+    }
+    if (!isUpdate && finalShort.length < 10) {
+      return showToast(bn ? 'সংক্ষিপ্ত বিবরণ কমপক্ষে ১০ অক্ষরের দিন।' : 'Short description must be at least 10 characters.');
+    }
+
     const basePayload = {
       user: state.user,
       profile: state.profile,
       submissionType: state.subType,
       packageName: pkg,
-      title: document.getElementById('sf-title').value.trim(),
-      shortDesc: document.getElementById('sf-short').value.trim(),
-      fullDesc: document.getElementById('sf-full').value.trim(),
-      category: document.getElementById('sf-cat').value,
+      title: finalTitle,
+      shortDesc: finalShort,
+      fullDesc: document.getElementById('sf-full').value.trim() || (isUpdate ? (existingApp?.fullDesc || '') : ''),
+      category: document.getElementById('sf-cat').value || existingApp?.category || 'Utilities',
       version: ver,
-      minAndroid: document.getElementById('sf-min').value.trim(),
+      minAndroid: document.getElementById('sf-min').value.trim() || existingApp?.minAndroid || 'Android 7.0+',
       size: document.getElementById('sf-size').value.trim(),
       sha256: document.getElementById('sf-sha').value.trim(),
       downloadUrl,
       releaseTag: '',
       releaseId: 0,
       changelog: document.getElementById('sf-changelog').value.trim(),
-      iconUrl: document.getElementById('sf-icon-url').value.trim(),
-      ogImageUrl: document.getElementById('sf-og-url').value.trim(),
-      screenshotUrls: [],
-      offline: document.getElementById('sf-offline').checked,
-      noAds: document.getElementById('sf-noads').checked,
+      iconUrl: document.getElementById('sf-icon-url').value.trim() || (isUpdate ? (existingApp?.iconUrl || '') : ''),
+      ogImageUrl: document.getElementById('sf-og-url').value.trim() || (isUpdate ? (existingApp?.ogImageUrl || '') : ''),
+      screenshotUrls: isUpdate && Array.isArray(existingApp?.screenshotUrls) ? existingApp.screenshotUrls : [],
+      offline: isUpdate && !state.subUpdateShowInfo ? Boolean(existingApp?.offline) : document.getElementById('sf-offline').checked,
+      noAds: isUpdate && !state.subUpdateShowInfo ? Boolean(existingApp?.noAds) : document.getElementById('sf-noads').checked,
       storeConfig: state.storeConfig,
     };
 
