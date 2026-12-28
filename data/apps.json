@@ -8,12 +8,12 @@
     "fullDesc": "BNPay – পেমেন্ট ব্যবস্থাপনার স্মার্ট সমাধান (Beta)\n\nBNPay বর্তমানে একটি Beta Version হিসেবে প্রকাশিত হচ্ছে। এটি bKash ও Nagad পেমেন্ট ব্যবস্থাপনার জন্য তৈরি একটি আধুনিক Android অ্যাপ। আপনার নিজস্ব Cloudflare সার্ভারের সঙ্গে সংযুক্ত হয়ে পেমেন্ট নোটিফিকেশন ও লেনদেনের তথ্য পরিচালনা করতে সহায়তা করে।\n\nBNPay-এর প্রধান বৈশিষ্ট্যসমূহ\n\n• bKash ও Nagad সাপোর্ট: bKash ও Nagad-এর পেমেন্ট SMS পরিচালনার সুবিধা।\n\n• স্বয়ংক্রিয় SMS ফরোয়ার্ডিং: প্রাপ্ত পেমেন্ট SMS সংযুক্ত সার্ভারে পাঠানোর সুবিধা।\n\n• Dual SIM সাপোর্ট: SIM 1 ও SIM 2 থেকে আসা সমর্থিত পেমেন্ট SMS পরিচালনা।\n\n• বিল্ট-ইন অ্যাডমিন প্যানেল: অ্যাপের মধ্য থেকেই গুরুত্বপূর্ণ অ্যাডমিন কার্যক্রম পরিচালনা।\n\n• নিরাপদ ডেটা ব্যবস্থাপনা: Android Keystore-ভিত্তিক এনক্রিপশন ও HMAC-SHA256 স্বাক্ষর প্রযুক্তি।\n\n• অফলাইন কিউ ও অটোমেটিক রিট্রাই: ইন্টারনেট সংযোগ না থাকলে পেন্ডিং ডেটা সংরক্ষণ এবং সংযোগ ফিরে এলে পুনরায় পাঠানোর ব্যবস্থা।\n\n• ডুপ্লিকেট লেনদেন প্রতিরোধ: একই Transaction ID একাধিকবার গণনা হওয়া প্রতিরোধের ব্যবস্থা।\n\n• নিজস্ব সার্ভার সংযোগ: নিজের Cloudflare অ্যাকাউন্টে হোস্ট করা BNPay সার্ভারের সঙ্গে সংযোগ।\n\nBeta Version সম্পর্কে গুরুত্বপূর্ণ তথ্য\n\nBNPay বর্তমানে পরীক্ষামূলক (Beta) পর্যায়ে রয়েছে। এই সংস্করণে কিছু ফিচার পরিবর্তিত হতে পারে এবং অ",
     "category": "Productivity",
     "tags": [],
-    "version": "1.0.0",
+    "version": "1.0.2",
     "minAndroid": "Android 7.0+",
-    "size": "16.92 MB",
-    "sha256": "b80f5452a76d64076260574951e88dd9d9d07e293b9e5435e222be7d6b9b8c86",
-    "downloadUrl": "https://github.com/muhammedomor-studio/appstore/releases/download/com.bnpay.gateway-v1.0.0-my6oqqro/com.bnpay.gateway-v1.0.0.apk",
-    "changelog": "",
+    "size": "17.01 MB",
+    "sha256": "e5c6ae6e042ca0ab7f83f76cf2eb196fa33766b4472e7e1f2b3a2db48af97d25",
+    "downloadUrl": "https://github.com/muhammedomor-studio/appstore/releases/download/com.bnpay.gateway-v1.0.2-my7ppx92/com.bnpay.gateway-v1.0.2.apk",
+    "changelog": "Bugs fixed 👍",
     "iconUrl": "",
     "ogImageUrl": "",
     "screenshotUrls": [],
@@ -22,11 +22,11 @@
     "editorsPick": false,
     "status": "published",
     "hasOgImage": true,
-    "downloadCount": 1,
+    "downloadCount": 2,
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-28T03:02:28.367Z",
-    "updatedAt": "2026-12-28T09:52:22.861Z"
+    "updatedAt": "2026-12-28T20:34:25.100Z"
   },
   {
     "packageName": "com.invisiblelocker.app",
@@ -51,11 +51,11 @@
     "editorsPick": false,
     "status": "published",
     "hasOgImage": true,
-    "downloadCount": 2,
+    "downloadCount": 3,
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T15:58:29.904Z",
-    "updatedAt": "2026-12-28T09:52:22.227Z"
+    "updatedAt": "2026-12-28T20:36:24.431Z"
   },
   {
     "packageName": "com.nexoraai.assistant",
@@ -84,7 +84,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T17:01:39.380Z",
-    "updatedAt": "2026-12-28T09:50:24.643Z"
+    "updatedAt": "2026-12-28T20:36:25.021Z"
   },
   {
     "packageName": "com.webtoapk.app",
@@ -113,6 +113,6 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-23T17:24:23.068Z",
-    "updatedAt": "2026-12-28T09:52:23.404Z"
+    "updatedAt": "2026-12-28T20:36:23.734Z"
   }
 ]
