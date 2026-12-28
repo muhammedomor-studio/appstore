@@ -22,11 +22,11 @@
     "editorsPick": false,
     "status": "published",
     "hasOgImage": true,
-    "downloadCount": 0,
+    "downloadCount": 1,
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-28T03:02:28.367Z",
-    "updatedAt": "2026-12-28T03:06:31.020Z"
+    "updatedAt": "2026-12-28T09:52:22.861Z"
   },
   {
     "packageName": "com.invisiblelocker.app",
@@ -55,7 +55,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T15:58:29.904Z",
-    "updatedAt": "2026-12-28T03:08:24.188Z"
+    "updatedAt": "2026-12-28T09:52:22.227Z"
   },
   {
     "packageName": "com.nexoraai.assistant",
@@ -84,7 +84,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T17:01:39.380Z",
-    "updatedAt": "2026-12-28T03:08:23.535Z"
+    "updatedAt": "2026-12-28T09:50:24.643Z"
   },
   {
     "packageName": "com.webtoapk.app",
@@ -113,6 +113,6 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-23T17:24:23.068Z",
-    "updatedAt": "2026-12-28T03:08:23.064Z"
+    "updatedAt": "2026-12-28T09:52:23.404Z"
   }
 ]
