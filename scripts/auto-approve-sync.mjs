@@ -201,26 +201,25 @@ async function main() {
     return;
   }
 
-  let firebaseAdmin;
+  let initializeApp, cert, getFirestore, FieldValue;
   try {
-    firebaseAdmin = await import('firebase-admin');
-  } catch {
-    console.log('firebase-admin not installed. Run npm install --no-save firebase-admin in workflow.');
-    return;
+    ({ initializeApp, cert } = await import('firebase-admin/app'));
+    ({ getFirestore, FieldValue } = await import('firebase-admin/firestore'));
+  } catch (err) {
+    throw new Error(`Cannot load firebase-admin: ${err.message}`);
   }
 
   const cfgPath = path.join(ROOT, 'data', 'firebase-config.json');
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
   const serviceAccount = JSON.parse(saRaw);
 
-  const app = firebaseAdmin.initializeApp({
-    credential: firebaseAdmin.cert(serviceAccount),
+  const app = initializeApp({
+    credential: cert(serviceAccount),
     projectId: cfg.projectId,
   });
-  const db = firebaseAdmin.firestore(app);
-  if (cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)') {
-    db.settings({ databaseId: cfg.firestoreDatabaseId });
-  }
+  const db = cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, cfg.firestoreDatabaseId)
+    : getFirestore(app);
 
   const now = Date.now();
   const cfgSnap = await db.doc('store_config/main').get();
@@ -249,7 +248,7 @@ async function main() {
           status: 'rejected',
           releaseDeleted: true,
           adminNote: 'Package is banned',
-          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         });
         continue;
       }
@@ -260,7 +259,7 @@ async function main() {
         await docSnap.ref.update({
           status: 'flagged',
           flaggedReason: `Auto-flagged keyword: "${matchedKw}"`,
-          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         });
         continue;
       }
@@ -275,7 +274,7 @@ async function main() {
           releaseDeleted: true,
           flaggedReason: 'Ownership mismatch: package belongs to another developer',
           adminNote: 'Rejected: package ownership mismatch',
-          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         });
         continue;
       }
@@ -307,7 +306,7 @@ async function main() {
           dataUrl: m.dataUrl,
           mimeType: 'image/jpeg',
           byteSize: m.byteSize,
-          createdAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
         });
       }
 
@@ -340,9 +339,9 @@ async function main() {
         downloadCount: baseExisting.downloadCount || 0,
         ratingAvg: baseExisting.ratingAvg || 0,
         ratingCount: baseExisting.ratingCount || 0,
-        publishedAt: baseExisting.publishedAt || baseExisting.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-        createdAt: baseExisting.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        publishedAt: baseExisting.publishedAt || baseExisting.createdAt || FieldValue.serverTimestamp(),
+        createdAt: baseExisting.createdAt || FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
 
       await docSnap.ref.update({
@@ -351,7 +350,7 @@ async function main() {
         releaseTag,
         releaseId,
         adminNote: 'Approved',
-        updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
       approvedCount++;
     }
@@ -371,14 +370,14 @@ async function main() {
           downloadUrl: mirrored.downloadUrl,
           releaseTag: mirrored.releaseTag,
           releaseId: mirrored.releaseId,
-          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         });
         await db.doc(`apps/${pkg}`).update({
           downloadUrl: mirrored.downloadUrl,
           releaseTag: mirrored.releaseTag,
           releaseId: mirrored.releaseId,
           size: sub.size || mirrored.size,
-          updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         }).catch(() => {});
       }
     }
@@ -395,7 +394,7 @@ async function main() {
     if (removed) {
       await docSnap.ref.update({
         releaseDeleted: true,
-        updatedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
       deletedCount++;
     }
@@ -409,7 +408,7 @@ async function main() {
   for (const d of appsSnap.docs) {
     const data = d.data();
     if (!data.publishedAt) {
-      const fallbackTs = data.createdAt || data.updatedAt || firebaseAdmin.firestore.FieldValue.serverTimestamp();
+      const fallbackTs = data.createdAt || data.updatedAt || FieldValue.serverTimestamp();
       try {
         await d.ref.update({ publishedAt: fallbackTs });
         backfilledApps++;
@@ -469,7 +468,7 @@ async function main() {
         await handleRef.set({
           uid,
           developerId: devId,
-          createdAt: dev.createdAt || firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+          createdAt: dev.createdAt || FieldValue.serverTimestamp(),
         });
         backfilledHandles++;
       }
