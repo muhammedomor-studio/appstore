@@ -26,7 +26,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-28T03:02:28.367Z",
-    "updatedAt": "2026-12-28T20:34:25.100Z"
+    "updatedAt": "2026-12-29T03:14:26.309Z"
   },
   {
     "packageName": "com.invisiblelocker.app",
@@ -55,7 +55,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T15:58:29.904Z",
-    "updatedAt": "2026-12-28T20:36:24.431Z"
+    "updatedAt": "2026-12-29T03:14:24.752Z"
   },
   {
     "packageName": "com.nexoraai.assistant",
@@ -84,7 +84,36 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T17:01:39.380Z",
-    "updatedAt": "2026-12-28T20:36:25.021Z"
+    "updatedAt": "2026-12-29T03:14:25.546Z"
+  },
+  {
+    "packageName": "com.orion.personal.assistant",
+    "developerId": "muhammedomor",
+    "developerName": "Muhammed Omor",
+    "title": "Orion",
+    "shortDesc": "Orion: বাংলা ও ইংরেজিতে আপনার স্মার্ট ব্যক্তিগত অ্যাসিস্ট্যান্ট।",
+    "fullDesc": "Orion একটি আধুনিক পার্সোনাল অ্যাসিস্ট্যান্ট, যা আপনার দৈনন্দিন মোবাইল ব্যবহারকে আরও দ্রুত, সহজ ও গোছানো করার লক্ষ্যে তৈরি। বাংলা অথবা ইংরেজিতে নির্দেশ দিন এবং প্রয়োজনীয় কাজগুলো সম্পন্ন করুন একটি মাত্র অ্যাপ থেকে।\n\nপ্রধান ফিচারসমূহ\n\n• যোগাযোগ: কল করা ও SMS পাঠানো\n• মেসেজিং: WhatsApp, WhatsApp Business ও imo-তে বার্তা পাঠানো\n• বিনোদন: YouTube-এ ভিডিও খোঁজা ও চালানো, TikTok ব্যবহার\n• নোট: গুরুত্বপূর্ণ তথ্য ফোনে সংরক্ষণ\n• ফাইল: বিভিন্ন ফোল্ডার থেকে ফাইল খুঁজে খোলা\n\nকেন Orion?\n\n• বাংলা ও ইংরেজি ভাষা সমর্থন\n• পরিচ্ছন্ন ও ব্যবহারবান্ধব ডিজাইন\n• অনলাইন সুবিধার পাশাপাশি প্রয়োজনীয় ক্ষেত্রে অফলাইন ব্যবহার\n\nনির্মাতা: Muhammed Omor\n\nOrion: আপনার কাজ হোক আরও সহজ, দ্রুত ও স্মার্ট।",
+    "category": "Productivity",
+    "tags": [],
+    "version": "1.0.0",
+    "minAndroid": "Android 7.0+",
+    "size": "97.26 MB",
+    "sha256": "",
+    "downloadUrl": "https://github.com/muhammedomor-studio/appstore/releases/download/com.orion.personal.assistant-v1.0.0-my7zkfuc/com.orion.personal.assistant-v1.0.0.apk.part0",
+    "changelog": "",
+    "iconUrl": "",
+    "ogImageUrl": "",
+    "screenshotUrls": [],
+    "offline": false,
+    "noAds": true,
+    "editorsPick": false,
+    "status": "published",
+    "hasOgImage": true,
+    "downloadCount": 1,
+    "ratingAvg": 0,
+    "ratingCount": 0,
+    "publishedAt": "2026-12-29T00:50:31.443Z",
+    "updatedAt": "2026-12-29T03:12:24.854Z"
   },
   {
     "packageName": "com.webtoapk.app",
@@ -113,6 +142,6 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-23T17:24:23.068Z",
-    "updatedAt": "2026-12-28T20:36:23.734Z"
+    "updatedAt": "2026-12-29T03:12:24.260Z"
   }
 ]
