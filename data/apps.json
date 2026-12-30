@@ -26,7 +26,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-28T03:02:28.367Z",
-    "updatedAt": "2026-12-30T15:08:24.269Z"
+    "updatedAt": "2026-12-30T21:24:25.639Z"
   },
   {
     "packageName": "com.invisiblelocker.app",
@@ -55,7 +55,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T15:58:29.904Z",
-    "updatedAt": "2026-12-30T15:06:23.267Z"
+    "updatedAt": "2026-12-30T21:26:24.464Z"
   },
   {
     "packageName": "com.nexoraai.assistant",
@@ -84,7 +84,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T17:01:39.380Z",
-    "updatedAt": "2026-12-30T15:06:23.735Z"
+    "updatedAt": "2026-12-30T21:26:24.914Z"
   },
   {
     "packageName": "com.orion.personal.assistant",
@@ -113,7 +113,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-29T00:50:31.443Z",
-    "updatedAt": "2026-12-30T15:06:22.501Z"
+    "updatedAt": "2026-12-30T21:26:23.801Z"
   },
   {
     "packageName": "com.quran.arabic.bangla.app",
@@ -124,11 +124,11 @@
     "fullDesc": "বিজ্ঞাপন ছাড়া আরবি ও বাংলায় পবিত্র কুরআন পড়ুন, শুনুন ও বুঝুন।\n\n📖 কুরআন পড়া\n• ১১৪টি সূরা ও ৬২৩৬টি আয়াত, উসমানী লিপিতে\n• মুহিউদ্দীন খানের বাংলা অনুবাদ ও ইংরেজি অনুবাদ (Saheeh International)\n• সূরা ও পারা অনুযায়ী পড়ার সুবিধা\n• বাংলা শব্দ, সূরার নাম বা আয়াত নম্বর দিয়ে সার্চ\n• শেষ পড়া স্থান থেকে আবার শুরু, বুকমার্ক\n• ফন্ট সাইজ পরিবর্তন ও ডার্ক মোড\n\n📚 তাফসীর\n• আহসানুল বায়ান, ইবনে কাছীর, ড. আবু বকর জাকারিয়া সহ আরও তাফসীর\n\n🎧 অডিও\n• মিশারি রাশিদ আল-আফাসির তিলাওয়াত\n• অফলাইনে শোনার জন্য সূরা ডাউনলোড\n\n🕌 ইসলামিক টুলস\n• নামাজের সময়সূচি, সাহরি-ইফতার ও কিবলা কম্পাস\n• কাস্টম হোম-স্ক্রিন উইজেট, ৬টি থিম\n• কুরআন খতম প্ল্যানার ও স্ট্রিক\n• তিলাওয়াতের রিমাইন্ডার ও অ্যালার্ম\n• ডিজিটাল তাসবীহ\n• রব্বানা দোয়া ও সিজদার আয়াত\n• হিজরি ক্যালেন্ডার\n\nআরবি ও অনুবাদ অফলাইনে পড়া যায়। অডিও ও তাফসীর প্রথমবার নামাতে ইন্টারনেট লাগবে।",
     "category": "Islamic",
     "tags": [],
-    "version": "v1.6",
+    "version": "V2.1",
     "minAndroid": "Android 7.0+",
-    "size": "12.88 MB",
-    "sha256": "5bcf139fc2b9c42048a36d101f342a04f425ca60d71e5451d3a2d5f47671ff07",
-    "downloadUrl": "https://github.com/muhammedomor-studio/appstore/releases/download/com.quran.arabic.bangla.app-vv1.6-my9wfv1q/com.quran.arabic.bangla.app-vv1.6.apk",
+    "size": "14.17 MB",
+    "sha256": "98bd02076a7b6531cf398d39e1ce0bec0d898665331074d39c493450b3628228",
+    "downloadUrl": "https://github.com/muhammedomor-studio/appstore/releases/download/com.quran.arabic.bangla.app-vV2.1-myaccny3/com.quran.arabic.bangla.app-vV2.1.apk",
     "changelog": "",
     "iconUrl": "",
     "ogImageUrl": "",
@@ -142,7 +142,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-30T06:24:25.819Z",
-    "updatedAt": "2026-12-30T15:08:23.671Z"
+    "updatedAt": "2026-12-30T21:24:24.769Z"
   },
   {
     "packageName": "com.webtoapk.app",
@@ -171,6 +171,6 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-23T17:24:23.068Z",
-    "updatedAt": "2026-12-30T15:08:24.825Z"
+    "updatedAt": "2026-12-30T21:24:26.223Z"
   }
 ]

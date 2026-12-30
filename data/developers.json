@@ -1,5 +1,25 @@
 [
   {
+    "developerId": "developer_nahid",
+    "displayName": "Nahid Bapari",
+    "bio": "",
+    "website": "",
+    "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocL1LDWHryKyYvLzx8GLMwejHT6OEPsSGaGX8G_KvM2q0Tu4lUY=s96-c",
+    "hasAvatar": true,
+    "hasCover": false,
+    "socialLinks": {
+      "github": "",
+      "youtube": "",
+      "facebook": "",
+      "x": "",
+      "telegram": "",
+      "instagram": "",
+      "linkedin": ""
+    },
+    "verified": true,
+    "updatedAt": "2026-12-30T16:32:02.177Z"
+  },
+  {
     "developerId": "annaem",
     "displayName": "Abu Naem",
     "bio": "Assalamualaikum",
@@ -17,7 +37,7 @@
       "linkedin": ""
     },
     "verified": false,
-    "updatedAt": "2026-12-26T18:49:44.968Z"
+    "updatedAt": "2026-12-30T16:28:02.183Z"
   },
   {
     "developerId": "rofiq",
