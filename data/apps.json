@@ -26,7 +26,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-28T03:02:28.367Z",
-    "updatedAt": "2027-01-01T03:18:25.129Z"
+    "updatedAt": "2027-01-01T11:32:25.957Z"
   },
   {
     "packageName": "com.invisiblelocker.app",
@@ -55,7 +55,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T15:58:29.904Z",
-    "updatedAt": "2027-01-01T03:16:26.067Z"
+    "updatedAt": "2027-01-01T11:30:23.850Z"
   },
   {
     "packageName": "com.nexoraai.assistant",
@@ -84,7 +84,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-26T17:01:39.380Z",
-    "updatedAt": "2027-01-01T03:18:24.522Z"
+    "updatedAt": "2027-01-01T11:30:24.495Z"
   },
   {
     "packageName": "com.orion.personal.assistant",
@@ -113,7 +113,7 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-29T00:50:31.443Z",
-    "updatedAt": "2027-01-01T03:16:25.397Z"
+    "updatedAt": "2027-01-01T11:32:29.490Z"
   },
   {
     "packageName": "com.webtoapk.app",
@@ -142,6 +142,6 @@
     "ratingAvg": 0,
     "ratingCount": 0,
     "publishedAt": "2026-12-23T17:24:23.068Z",
-    "updatedAt": "2027-01-01T03:18:25.733Z"
+    "updatedAt": "2027-01-01T11:32:27.699Z"
   }
 ]
